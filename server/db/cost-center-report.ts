@@ -202,7 +202,7 @@ export async function runMigration() {
 }
 
 /**
- * Add 'data_entry' role to the users.role ENUM column
+ * Keep all supported roles in the users.role ENUM column.
  * TEMPORARY: This function should be removed after migration is complete
  */
 export async function runRoleEnumMigration() {
@@ -211,8 +211,8 @@ export async function runRoleEnumMigration() {
     throw new Error('Database connection not available');
   }
   try {
-    await db.execute(sql`ALTER TABLE users MODIFY COLUMN role ENUM('guard','supervisor','supervisor_tolan','supervisor_malqa','admin_affairs','accountant','operations_cost_accountant','auditor','finance_manager','executive','super_admin','restaurant_operations','data_entry') NOT NULL DEFAULT 'guard'`);
-    console.log('[Migration] ✅ Ensured data_entry and operations_cost_accountant exist in users.role ENUM');
+    await db.execute(sql`ALTER TABLE users MODIFY COLUMN role ENUM('guard','supervisor','supervisor_tolan','supervisor_malqa','admin_affairs','accountant','operations_cost_accountant','auditor','finance_manager','executive','super_admin','restaurant_operations','data_entry','live_attendance_viewer') NOT NULL DEFAULT 'guard'`);
+    console.log('[Migration] ✅ Ensured supported roles exist in users.role ENUM');
   } catch (error: any) {
     console.log('[Migration] ℹ️  role ENUM update: ' + (error.message || 'Already up to date or error occurred'));
   }

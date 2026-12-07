@@ -150,7 +150,7 @@ export default function LiveAttendanceReport() {
   const [expanded, setExpanded] = useState<string[]>([]);
   const [presentOnly, setPresentOnly] = useState(true);
   const [editingRate, setEditingRate] = useState<WorkerRateEdit | null>(null);
-  const canManageRates = ['admin_affairs', 'super_admin'].some(role => role === user?.role);
+  const canManageRates = ['admin_affairs', 'super_admin', 'live_attendance_viewer'].some(role => role === user?.role);
   const saveWorkerRate = trpc.liveAttendance.saveWorkerRate.useMutation({
     onSuccess: (_result, input) => {
       setEditingRate(null);

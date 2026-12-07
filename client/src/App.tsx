@@ -93,6 +93,8 @@ const FINANCIAL_REPORT_ROLES = [
   "finance_manager",
 ] as const;
 
+const LIVE_ATTENDANCE_REPORT_ROLES = [...FINANCIAL_REPORT_ROLES, 'live_attendance_viewer'] as const;
+
 const OPERATIONS_COST_REPORT_ROLES = [
   "admin_affairs",
   "accountant",
@@ -166,7 +168,7 @@ function Router() {
         </ProtectedRoute>
       </Route>
       <Route path="/attendance/live-report">
-        <ProtectedRoute allowedRoles={FINANCIAL_REPORT_ROLES}>
+        <ProtectedRoute allowedRoles={LIVE_ATTENDANCE_REPORT_ROLES}>
           <LazyPage><LazyLiveAttendanceReport /></LazyPage>
         </ProtectedRoute>
       </Route>
@@ -389,17 +391,17 @@ const NO_SIDEBAR_PATHS = ['/', '/home', '/local-login', '/workers/'];
 function AppWithLayout() {
   const [location, setLocation] = useLocation();
   const { user, loading: authLoading, isAuthenticated } = useAuth();
-  const isOperationsCostAccountant = user?.role === 'operations_cost_accountant';
-  const operationsCostReportPath = '/operations/cost-report';
+  const singlePagePath = user?.role === 'operations_cost_accountant' ? '/operations/cost-report'
+    : user?.role === 'live_attendance_viewer' ? '/attendance/live-report' : null;
 
   useEffect(() => {
-    if (!authLoading && isAuthenticated && isOperationsCostAccountant && location !== operationsCostReportPath) {
-      setLocation(operationsCostReportPath);
+    if (!authLoading && isAuthenticated && singlePagePath && location !== singlePagePath) {
+      setLocation(singlePagePath);
     }
-  }, [authLoading, isAuthenticated, isOperationsCostAccountant, location, setLocation]);
+  }, [authLoading, isAuthenticated, singlePagePath, location, setLocation]);
 
-  // امنع وميض أي صفحة أخرى أثناء تحويل هذا الدور إلى تقرير تكاليف التشغيل.
-  if (!authLoading && isAuthenticated && isOperationsCostAccountant && location !== operationsCostReportPath) {
+  // انتظر معرفة الدور قبل تركيب الصفحات، ثم اعرض الصفحة الوحيدة المسموحة للدور المقيّد.
+  if (authLoading || (isAuthenticated && singlePagePath && location !== singlePagePath)) {
     return null;
   }
 

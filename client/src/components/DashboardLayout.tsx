@@ -89,7 +89,7 @@ import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
 
 // تعريف الصفحات المسموحة لكل دور
-type UserRoleType = 'guard' | 'supervisor_tolan' | 'supervisor_malqa' | 'admin_affairs' | 'accountant' | 'operations_cost_accountant' | 'auditor' | 'finance_manager' | 'executive' | 'super_admin' | 'restaurant_operations' | 'data_entry';
+type UserRoleType = 'guard' | 'supervisor_tolan' | 'supervisor_malqa' | 'admin_affairs' | 'accountant' | 'operations_cost_accountant' | 'auditor' | 'finance_manager' | 'executive' | 'super_admin' | 'restaurant_operations' | 'data_entry' | 'live_attendance_viewer';
 
 const ROLE_ALLOWED_PATHS: Record<UserRoleType, string[] | 'all'> = {
   // الحارس: فقط تسجيل الحضور (بدون سجل الحضور وبدون تقارير الحضور)
@@ -154,6 +154,7 @@ const ROLE_ALLOWED_PATHS: Record<UserRoleType, string[] | 'all'> = {
   data_entry: ['/workers', '/profile'],
   // محاسب تكاليف التشغيل: تقرير تكاليف التشغيل فقط
   operations_cost_accountant: ['/operations/cost-report'],
+  live_attendance_viewer: ['/attendance/live-report'],
   super_admin: 'all',
 };
 
@@ -362,10 +363,11 @@ function DashboardLayoutContent({
 
   const userRole = (user?.role || 'guard') as UserRoleType;
   const isOperationsCostAccountant = userRole === 'operations_cost_accountant';
+  const isLiveAttendanceViewer = userRole === 'live_attendance_viewer';
   
   // جلب عدد البصمات المعلقة للأدوار التي تستخدم مركز مراجعة البصمات فقط
   const { data: pendingPunchesCount = 0 } = trpc.attendance.getPendingCount.useQuery(undefined, {
-    enabled: !isOperationsCostAccountant,
+    enabled: !isOperationsCostAccountant && !isLiveAttendanceViewer,
   });
   
   // حفظ حالة الطي/الفتح لكل قسم
@@ -526,7 +528,7 @@ function DashboardLayoutContent({
                   <DropdownMenuItem disabled className="text-xs text-muted-foreground">
                     {user?.email}
                   </DropdownMenuItem>
-                  {!isOperationsCostAccountant && (
+                  {!isOperationsCostAccountant && !isLiveAttendanceViewer && (
                     <DropdownMenuItem onClick={() => setLocation("/profile")}>
                       <User className="mr-2 h-4 w-4" />
                       <span>{t.general.profile}</span>
@@ -541,8 +543,8 @@ function DashboardLayoutContent({
             </SidebarMenuItem>
             <SidebarMenuItem>
               <div className="grid grid-cols-3 gap-1 justify-items-center py-1">
-                {!isOperationsCostAccountant && <NotificationBell />}
-                {!isOperationsCostAccountant && <PushNotificationToggle iconOnly />}
+                {!isOperationsCostAccountant && !isLiveAttendanceViewer && <NotificationBell />}
+                {!isOperationsCostAccountant && !isLiveAttendanceViewer && <PushNotificationToggle iconOnly />}
                 <PWAInstallButton iconOnly />
                 <ThemeToggle />
                 <Tooltip>

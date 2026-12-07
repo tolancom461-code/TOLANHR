@@ -2,6 +2,7 @@ import { getLoginUrl } from "@/const";
 import { trpc } from "@/lib/trpc";
 import { TRPCClientError } from "@trpc/client";
 import { useCallback, useEffect, useMemo } from "react";
+import { toast } from "sonner";
 
 type UseAuthOptions = {
   redirectOnUnauthenticated?: boolean;
@@ -26,6 +27,19 @@ export function useAuth(options?: UseAuthOptions) {
   });
 
   const logout = useCallback(async () => {
+    if (meQuery.data?.role === 'live_attendance_viewer') {
+      // انتظر إزالة جلسة هذا الدور قبل إعادة التوجيه حتى لا يعيده الحارس إلى التقرير.
+      try {
+        await logoutMutation.mutateAsync();
+      } catch {
+        toast.error('تعذر تسجيل الخروج. حاول مرة أخرى.');
+        return;
+      }
+      utils.auth.me.setData(undefined, null);
+      localStorage.removeItem('manus-runtime-user-info');
+      window.location.href = getLoginUrl();
+      return;
+    }
     // Clear user data immediately for instant logout
     utils.auth.me.setData(undefined, null);
     localStorage.removeItem('manus-runtime-user-info');
@@ -35,7 +49,7 @@ export function useAuth(options?: UseAuthOptions) {
     
     // Send logout request to backend in the background (fire and forget)
     logoutMutation.mutate();
-  }, [logoutMutation, utils]);
+  }, [logoutMutation, utils, meQuery.data?.role]);
 
   const state = useMemo(() => {
     localStorage.setItem(

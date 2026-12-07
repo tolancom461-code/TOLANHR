@@ -3,13 +3,20 @@ import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
 import type { TrpcContext } from "./context";
 import type { UserRole } from "../../drizzle/schema";
+import { isLiveAttendanceViewerProcedureAllowed } from './live-attendance-viewer-access';
 
 const t = initTRPC.context<TrpcContext>().create({
   transformer: superjson,
 });
 
 export const router = t.router;
-export const publicProcedure = t.procedure;
+const scopedProcedure = t.procedure.use(t.middleware(async ({ ctx, path, next }) => {
+  if (!isLiveAttendanceViewerProcedureAllowed(ctx.user?.role, path)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'صلاحية هذا الحساب تقتصر على تقرير الحضور المباشر.' });
+  }
+  return next();
+}));
+export const publicProcedure = scopedProcedure;
 
 const requireUser = t.middleware(async opts => {
   const { ctx, next } = opts;
@@ -26,12 +33,12 @@ const requireUser = t.middleware(async opts => {
   });
 });
 
-export const protectedProcedure = t.procedure.use(requireUser);
+export const protectedProcedure = scopedProcedure.use(requireUser);
 
 /**
  * Admin procedure - requires super_admin role
  */
-export const adminProcedure = t.procedure.use(
+export const adminProcedure = scopedProcedure.use(
   t.middleware(async opts => {
     const { ctx, next } = opts;
 

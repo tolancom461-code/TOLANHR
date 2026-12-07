@@ -44,12 +44,12 @@ export default function LandingPage() {
 
     setIsLoading(true);
     try {
-      await loginMutation.mutateAsync({ username, password, rememberMe });
+      const login = await loginMutation.mutateAsync({ username, password, rememberMe });
       toast.success(t.login.loginSuccess);
       setShowLoginDialog(false);
       
       setTimeout(() => {
-        window.location.href = '/dashboard';
+        window.location.href = login.user.role === 'live_attendance_viewer' ? '/attendance/live-report' : '/dashboard';
       }, 500);
     } catch (error: any) {
       toast.error(error.message || t.login.loginError);

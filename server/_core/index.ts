@@ -14,6 +14,8 @@ import { serveStatic, setupVite } from "./vite";
 import { getSecurityHeaders, apiRateLimiter, loginRateLimiter, csrfManager } from "./security";
 import { parse as parseCookieHeader } from "cookie";
 import { registerBiometricWebBridgeRoutes } from "../biometric-web-bridge";
+import { sdk } from './sdk';
+import { createLiveAttendanceViewerHttpGuard } from './live-attendance-viewer-access';
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -93,6 +95,9 @@ async function startServer() {
   // 3. Body size limits - reduced from 50MB to 10MB (still allows Excel imports)
   app.use(express.json({ limit: "10mb" }));
   app.use(express.urlencoded({ limit: "10mb", extended: true }));
+
+  // This account may use only its report API and the session's CSRF endpoint.
+  app.use('/api', createLiveAttendanceViewerHttpGuard(req => sdk.authenticateRequest(req)));
 
   // ==========================================
   // CSRF TOKEN ENDPOINT

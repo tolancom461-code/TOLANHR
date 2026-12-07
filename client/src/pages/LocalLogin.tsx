@@ -15,10 +15,10 @@ export default function LocalLogin() {
   const [, setLocation] = useLocation();
   
   const loginMutation = trpc.auth.localLogin.useMutation({
-    onSuccess: () => {
+    onSuccess: (data) => {
       toast.success("تم تسجيل الدخول بنجاح");
       // Reload to update auth state
-      window.location.href = "/";
+      window.location.href = data.user.role === 'live_attendance_viewer' ? '/attendance/live-report' : '/';
     },
     onError: (error) => {
       toast.error(error.message || "فشل تسجيل الدخول");
