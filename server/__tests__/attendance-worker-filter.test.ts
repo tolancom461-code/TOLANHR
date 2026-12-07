@@ -3,6 +3,7 @@ import { MySqlDialect } from 'drizzle-orm/mysql-core';
 
 const mocks = vi.hoisted(() => ({
   getDb: vi.fn(),
+  groupEventsByWorkDate: vi.fn(),
   getAttendanceWorkerOptions: vi.fn(async () => []),
   getTodayAttendanceWithPagination: vi.fn(async () => ({ data: [], total: 0, totalPages: 1 })),
   getTodayAttendance: vi.fn(async () => []),
@@ -10,6 +11,11 @@ const mocks = vi.hoisted(() => ({
   getAttendanceStats: vi.fn(async () => ({})),
   getAllGroups: vi.fn(async () => []),
   getGroupById: vi.fn(async () => ({ name: 'المجموعة' })),
+  getAttendanceEventById: vi.fn(),
+  getWorkerById: vi.fn(),
+  checkPayrollBatchForDate: vi.fn(),
+  updateAttendanceEvent: vi.fn(),
+  logAudit: vi.fn(),
   generateAttendanceLogExcel: vi.fn(async () => Buffer.from('day')),
   generatePeriodAttendanceExcel: vi.fn(async () => Buffer.from('period')),
 }));
@@ -18,9 +24,7 @@ vi.mock('../db', () => ({ ...mocks }));
 vi.mock('../db/connection', () => ({
   getDb: mocks.getDb,
   getExpandedDateRange: () => ({ startOfDay: new Date('2026-12-06T01:40:00Z'), endOfSearch: new Date('2026-12-08T01:40:00Z') }),
-  groupEventsByWorkDate: (events: any[]) => ({
-    '2026-12-06': Object.fromEntries(events.map(event => [event.workerId, { checkIn: event, checkOut: null, sessions: [] }])),
-  }),
+  groupEventsByWorkDate: mocks.groupEventsByWorkDate,
 }));
 vi.mock('../notifications', () => ({ sendNotification: vi.fn(), sendNotificationToRoles: vi.fn(), notifyStageAndAdmins: vi.fn(), ADMIN_OWNER_ROLES: [] }));
 vi.mock('../db/daily-finance', () => ({ processAttendanceToFinance: vi.fn() }));
@@ -91,7 +95,12 @@ function database() {
   return { db, queries };
 }
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.groupEventsByWorkDate.mockImplementation((events: any[]) => ({
+    '2026-12-06': Object.fromEntries(events.map(event => [event.workerId, { checkIn: event, checkOut: null, sessions: [] }])),
+  }));
+});
 
 describe('attendance worker filter queries', () => {
   it('returns only minimal worker options in the selected groups, including archived names', async () => {
@@ -134,6 +143,31 @@ describe('attendance worker filter queries', () => {
     expect(await getAttendanceStats(start, end, [20], 2)).toMatchObject({ totalWorkers: 0, presentToday: 0, absentToday: 0 });
     expect(await getAttendanceStats(start, end, [10])).toMatchObject({ totalWorkers: 2, presentToday: 2, absentToday: 0 });
   });
+
+  it('preserves movement IDs in their own work date and session for period editing', async () => {
+    database();
+    const movement = (id: number, eventTime: string) => ({ id, eventTime, method: 'qr' });
+    const firstIn = movement(101, '2026-12-03T16:30:00+03:00');
+    const firstOut = movement(102, '2026-12-04T01:09:00+03:00');
+    const secondIn = movement(103, '2026-12-04T16:30:00+03:00');
+    const laterIn = movement(104, '2026-12-04T20:00:00+03:00');
+    const laterOut = movement(105, '2026-12-04T21:00:00+03:00');
+    mocks.groupEventsByWorkDate.mockReturnValueOnce({
+      '2026-12-04': { 1: { sessions: [{ checkIn: secondIn, checkOut: null }, { checkIn: laterIn, checkOut: laterOut }] } },
+      '2026-12-03': { 1: { sessions: [{ checkIn: firstIn, checkOut: firstOut }] } },
+      '2026-12-05': { 1: { sessions: [{ checkIn: movement(999, '2026-12-05T16:00:00+03:00'), checkOut: null }] } },
+    });
+
+    const result = await getAttendancePeriodLog('2026-12-03', '2026-12-04', [10], 1);
+    expect(result.workers).toHaveLength(1);
+    expect(result.workers[0]).toMatchObject({
+      workerId: 1, totalDays: 2, totalMinutes: 579,
+      days: [
+        { workDate: '2026-12-03', workDayStart: '2026-12-03T01:40:00.000Z', dayMinutes: 519, sessions: [{ checkIn: firstIn, checkOut: firstOut }] },
+        { workDate: '2026-12-04', workDayStart: '2026-12-04T01:40:00.000Z', dayMinutes: 60, sessions: [{ checkIn: secondIn, checkOut: null }, { checkIn: laterIn, checkOut: laterOut }] },
+      ],
+    });
+  });
 });
 
 const caller = (role: string | null = 'super_admin') => attendanceRouter.createCaller({ user: role ? { id: 7, role } : null } as never);
@@ -172,5 +206,48 @@ describe('attendance worker filter API', () => {
     await expect(api.todayLogWithPagination({ date, workerId: -1 })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await expect(api.periodLog({ startDate: date, endDate: date, workerId: 1.5 })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await expect(api.stats({ date, workerId: 0 })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+});
+
+describe('attendance edit work-date lock', () => {
+  beforeEach(() => {
+    mocks.getWorkerById.mockResolvedValue({ id: 1, groupId: 10, fullName: 'عامل أول' });
+    mocks.updateAttendanceEvent.mockResolvedValue({ success: true });
+    mocks.logAudit.mockResolvedValue(undefined);
+  });
+
+  it.each(['2026-12-04T01:09:00+03:00', '2026-12-04 01:09:00'])(
+    'edits an overnight event in its open work day despite a locked following calendar day (%s)',
+    async eventTime => {
+      mocks.getAttendanceEventById.mockResolvedValue({ id: 102, workerId: 1, eventTime });
+      mocks.checkPayrollBatchForDate.mockImplementation(async (day: string) => (
+        day === '2026-12-04' ? { batchCode: 'B-4' } : undefined
+      ));
+
+      await expect(caller().updateEvent({ eventId: 102, newTime: '2026-12-03T22:15:00Z' }))
+        .resolves.toEqual({ success: true });
+      expect(mocks.checkPayrollBatchForDate).toHaveBeenCalledWith('2026-12-03', 10);
+      expect(mocks.updateAttendanceEvent).toHaveBeenCalledWith(102, '2026-12-03T22:15:00Z', '', 7);
+    },
+  );
+
+  it('blocks an overnight event when its own work day is covered by a batch', async () => {
+    mocks.getAttendanceEventById.mockResolvedValue({ id: 102, workerId: 1, eventTime: '2026-12-04T01:09:00+03:00' });
+    mocks.checkPayrollBatchForDate.mockImplementation(async (day: string) => (
+      day === '2026-12-03' ? { batchCode: 'B-3' } : undefined
+    ));
+
+    await expect(caller().updateEvent({ eventId: 102, newTime: '2026-12-03T22:15:00Z' })).rejects.toThrow('B-3');
+    expect(mocks.checkPayrollBatchForDate).toHaveBeenCalledWith('2026-12-03', 10);
+    expect(mocks.updateAttendanceEvent).not.toHaveBeenCalled();
+    expect(mocks.logAudit).not.toHaveBeenCalled();
+  });
+
+  it('checks the new work day at the 04:40 boundary', async () => {
+    mocks.getAttendanceEventById.mockResolvedValue({ id: 103, workerId: 1, eventTime: '2026-12-04T04:40:00+03:00' });
+    mocks.checkPayrollBatchForDate.mockResolvedValue(undefined);
+
+    await caller().updateEvent({ eventId: 103, newTime: '2026-12-04T02:00:00Z' });
+    expect(mocks.checkPayrollBatchForDate).toHaveBeenCalledWith('2026-12-04', 10);
   });
 });

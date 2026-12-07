@@ -1,6 +1,6 @@
 import { eq, desc, and, or, like, gte, lt, lte, ne, sql, count } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
-import { getAdministrativeWorkDate } from '../attendance-logic';
+import { getAdministrativeDayRange, getAdministrativeWorkDate } from '../attendance-logic';
 import { 
   users, InsertUser, User,
   costCenters,
@@ -756,9 +756,10 @@ export async function getAttendancePeriodLog(
     totalMinutes: number;
     days: Array<{
       workDate: string;
+      workDayStart: string;
       sessions: Array<{
-        checkIn: { eventTime: string; method: string | null } | null;
-        checkOut: { eventTime: string; method: string | null } | null;
+        checkIn: { id: number; eventTime: string; method: string | null } | null;
+        checkOut: { id: number; eventTime: string; method: string | null } | null;
       }>;
       dayMinutes: number;
     }>;
@@ -793,12 +794,12 @@ export async function getAttendancePeriodLog(
           );
         }
         return {
-          checkIn: s.checkIn ? { eventTime: s.checkIn.eventTime, method: s.checkIn.method } : null,
-          checkOut: s.checkOut ? { eventTime: s.checkOut.eventTime, method: s.checkOut.method } : null,
+          checkIn: s.checkIn ? { id: s.checkIn.id, eventTime: s.checkIn.eventTime, method: s.checkIn.method } : null,
+          checkOut: s.checkOut ? { id: s.checkOut.id, eventTime: s.checkOut.eventTime, method: s.checkOut.method } : null,
         };
       });
 
-      entry.days.push({ workDate, sessions, dayMinutes });
+      entry.days.push({ workDate, workDayStart: getAdministrativeDayRange(workDate).start.toISOString(), sessions, dayMinutes });
       entry.totalDays += 1;
       entry.totalMinutes += dayMinutes;
     }

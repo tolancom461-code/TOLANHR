@@ -19,6 +19,7 @@ import ExcelJS from "exceljs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { recordQrWithSourceInbox } from '../attendance-source-inbox/qr-observer';
+import { parseAttendanceTime } from '../../shared/attendance-time';
 
   // Attendance System (Phase 4)
 export const attendanceRouter = router({
@@ -921,7 +922,8 @@ addFullSession: protectedProcedure
         
         // Check if payroll batch exists for this date
         // ✅ القفل مرتبط بالتاريخ + مجموعة العامل
-        const eventDate = new Date(event.eventTime).toLocaleDateString('en-CA');
+        const { getAdministrativeWorkDate } = await import('../attendance-logic');
+        const eventDate = getAdministrativeWorkDate(parseAttendanceTime(event.eventTime));
         const evWorker = await db.getWorkerById(event.workerId);
         const batch = await db.checkPayrollBatchForDate(eventDate, evWorker?.groupId ?? undefined);
         if (batch) {

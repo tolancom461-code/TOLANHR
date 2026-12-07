@@ -31,6 +31,29 @@ import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import { attendanceTimeInput, formatRiyadhAttendanceTime, parseAttendanceTime, riyadhDateTime } from '@shared/attendance-time';
 
+function PeriodDayEditButton({ workDate, groupId, onEdit }: {
+  workDate: string;
+  groupId: number | null;
+  onEdit: () => void;
+}) {
+  const lock = trpc.attendance.checkDateLocked.useQuery({
+    date: workDate,
+    groupIds: groupId != null ? [groupId] : undefined,
+  });
+  const title = lock.isError ? 'تعذر التحقق من قفل اليوم'
+    : lock.isFetching || !lock.data ? 'جاري التحقق من قفل اليوم...'
+    : lock.data.isLocked ? `التاريخ مغلق - دفعة ${lock.data.batch?.batchCode}`
+    : 'تعديل سجل الحضور';
+
+  return (
+    <Button variant="ghost" size="sm" onClick={onEdit}
+      disabled={lock.isFetching || lock.isError || !lock.data || lock.data.isLocked}
+      title={title} aria-label={`تعديل حضور يوم ${workDate}`}>
+      {lock.data?.isLocked ? <Lock className="h-4 w-4" /> : <Edit className="h-4 w-4" />}
+    </Button>
+  );
+}
+
 export default function AttendanceLog() {
   const { user } = useAuth();
   // المراجع والمدير المالي: استعراض فقط بدون تعديل
@@ -52,9 +75,12 @@ export default function AttendanceLog() {
     checkOutId: number | null;
     checkInTime: string;
     checkOutTime: string;
+    originalCheckInTime: string | null;
+    originalCheckOutTime: string | null;
   }>>([]);
   const [editNote, setEditNote] = useState('');
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
+  const [isSubmittingEdit, setIsSubmittingEdit] = useState(false);
   const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{eventId: number, eventType: 'checkIn' | 'checkOut'} | null>(null);
   const [isAbsentDialogOpen, setIsAbsentDialogOpen] = useState(false);
@@ -641,31 +667,16 @@ export default function AttendanceLog() {
     };
   };
 
-  const updateEventMutation = trpc.attendance.updateEvent.useMutation({
-    onSuccess: () => {
-      toast.success('تم تعديل سجل الحضور بنجاح');
-      setIsEditDialogOpen(false);
-      refetch();
-    },
-    onError: (error) => {
-      toast.error(error.message || 'فشل تعديل سجل الحضور');
-    }
-  });
+  const updateEventMutation = trpc.attendance.updateEvent.useMutation();
+  const deletePunchMutation = trpc.attendance.deletePunchEvent.useMutation();
+  const refreshAttendanceLogs = () => Promise.all([
+    utils.attendance.todayLogWithPagination.invalidate(),
+    utils.attendance.periodLog.invalidate(),
+    utils.attendance.stats.invalidate(),
+  ]);
 
-  const deletePunchMutation = trpc.attendance.deletePunchEvent.useMutation({
-    onSuccess: () => {
-      toast.success('تم حذف سجل الحضور بنجاح');
-      setIsDeleteConfirmOpen(false);
-      setIsEditDialogOpen(false);
-      refetch();
-    },
-    onError: (error) => {
-      toast.error(error.message || 'فشل حذف سجل الحضور');
-    }
-  });
-
-  const handleEditClick = (record: any) => {
-    setEditingRecord(record);
+  const handleEditClick = (record: any, workDate = selectedDate) => {
+    setEditingRecord({ ...record, workDate });
 
     const sessions = record.sessions && record.sessions.length > 0
       ? record.sessions
@@ -680,6 +691,8 @@ export default function AttendanceLog() {
         checkOutId: s.checkOut?.id || null,
         checkInTime: attendanceTimeInput(s.checkIn?.eventTime),
         checkOutTime: attendanceTimeInput(s.checkOut?.eventTime),
+        originalCheckInTime: s.checkIn ? parseAttendanceTime(s.checkIn.eventTime).toISOString() : null,
+        originalCheckOutTime: s.checkOut ? parseAttendanceTime(s.checkOut.eventTime).toISOString() : null,
       };
     });
 
@@ -693,42 +706,100 @@ export default function AttendanceLog() {
     setIsDeleteConfirmOpen(true);
   };
 
-  const handleConfirmDelete = () => {
-    if (!deleteTarget) return;
-    deletePunchMutation.mutate({
-      eventId: deleteTarget.eventId,
-      reason: editNote || 'حذف سجل حضور تم بالخطأ'
-    });
+  const ensureEditingDayUnlocked = async () => {
+    const lock = await utils.attendance.checkDateLocked.fetch({
+      date: editingRecord.workDate,
+      groupIds: editingRecord.groupId != null ? [editingRecord.groupId] : undefined,
+    }, { staleTime: 0 });
+    if (lock.isLocked) {
+      toast.error(`لا يمكن تعديل هذا اليوم - مرتبط بدفعة ${lock.batch?.batchCode}`);
+      return false;
+    }
+    return true;
   };
 
-  // ✅ يعدل كل الجلسات
-  const handleSaveEdit = () => {
-    if (!editingRecord || editingSessions.length === 0) return;
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || !editingRecord || isSubmittingEdit) return;
+    setIsSubmittingEdit(true);
+    try {
+      if (!await ensureEditingDayUnlocked()) return;
+      await deletePunchMutation.mutateAsync({
+        eventId: deleteTarget.eventId,
+        reason: editNote || 'حذف سجل حضور تم بالخطأ'
+      });
+      toast.success('تم حذف سجل الحضور بنجاح');
+      setIsDeleteConfirmOpen(false);
+      setIsEditDialogOpen(false);
+      await refreshAttendanceLogs();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'فشل حذف سجل الحضور');
+    } finally {
+      setIsSubmittingEdit(false);
+    }
+  };
 
-    for (const session of editingSessions) {
-      if (session.checkInTime && session.checkInId) {
-        const newTime = riyadhDateTime(selectedDate, session.checkInTime);
-        updateEventMutation.mutate({
-          eventId: session.checkInId,
-          newTime: newTime.toISOString(),
-          internalNote: editNote
-        });
-      }
-
-      if (session.checkOutTime && session.checkOutId) {
-        const newTime = riyadhDateTime(selectedDate, session.checkOutTime);
-
-        if (session.checkInTime) {
-          const inRef = riyadhDateTime(selectedDate, session.checkInTime);
-          if (newTime <= inRef) newTime.setTime(newTime.getTime() + 24 * 60 * 60 * 1000);
+  // Edit only the sessions belonging to the selected worker and work date.
+  const handleSaveEdit = async () => {
+    if (!editingRecord || editingSessions.length === 0 || isSubmittingEdit) return;
+    setIsSubmittingEdit(true);
+    try {
+      if (!await ensureEditingDayUnlocked()) return;
+      const editTime = (time: string) => {
+        const value = riyadhDateTime(editingRecord.workDate, time);
+        // The server supplies the actual work-day boundary, including its historical rule.
+        if (editingRecord.workDayStart && value < parseAttendanceTime(editingRecord.workDayStart)) {
+          value.setTime(value.getTime() + 24 * 60 * 60 * 1000);
+        }
+        return value;
+      };
+      const resolveEditTime = (time: string, original: string | null) => {
+        if (original && time === attendanceTimeInput(original)) return parseAttendanceTime(original);
+        if (editingRecord.workDayStart && original) {
+          const calendarDate = (value: Date) => value.toLocaleDateString('en-CA', { timeZone: 'Asia/Riyadh' });
+          const originalDate = calendarDate(parseAttendanceTime(original));
+          // A paired checkout can extend beyond the normal work-day window.
+          if (originalDate !== calendarDate(editTime(attendanceTimeInput(original)))) {
+            return riyadhDateTime(originalDate, time);
+          }
+        }
+        return editTime(time);
+      };
+      const hasTimeChange = (value: Date, original: string | null) =>
+        !original || value.getTime() !== parseAttendanceTime(original).getTime();
+      for (const session of editingSessions) {
+        const checkIn = session.checkInTime ? resolveEditTime(session.checkInTime, session.originalCheckInTime) : null;
+        if (checkIn && session.checkInId && (hasTimeChange(checkIn, session.originalCheckInTime) || editNote !== '')) {
+          await updateEventMutation.mutateAsync({
+            eventId: session.checkInId,
+            newTime: checkIn.toISOString(),
+            internalNote: editNote
+          });
         }
 
-        updateEventMutation.mutate({
-          eventId: session.checkOutId,
-          newTime: newTime.toISOString(),
-          internalNote: editNote
-        });
+        if (session.checkOutTime && session.checkOutId) {
+          const checkOut = resolveEditTime(session.checkOutTime, session.originalCheckOutTime);
+          if (checkIn && checkOut <= checkIn && (
+            hasTimeChange(checkIn, session.originalCheckInTime) || hasTimeChange(checkOut, session.originalCheckOutTime)
+          )) {
+            checkOut.setTime(checkOut.getTime() + 24 * 60 * 60 * 1000);
+          }
+          if (hasTimeChange(checkOut, session.originalCheckOutTime) || editNote !== '') {
+            await updateEventMutation.mutateAsync({
+              eventId: session.checkOutId,
+              newTime: checkOut.toISOString(),
+              internalNote: editNote
+            });
+          }
+        }
       }
+      toast.success('تم تعديل سجل الحضور بنجاح');
+      setIsEditDialogOpen(false);
+      await refreshAttendanceLogs();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'فشل تعديل سجل الحضور');
+      await refreshAttendanceLogs();
+    } finally {
+      setIsSubmittingEdit(false);
     }
   };
 
@@ -1395,6 +1466,7 @@ export default function AttendanceLog() {
                                           <TableHead className="text-right">طريقة الانصراف</TableHead>
                                           <TableHead className="text-right">دقائق العمل</TableHead>
                                           <TableHead className="text-right">ساعات العمل</TableHead>
+                                          <TableHead className="text-right">الإجراءات</TableHead>
                                         </TableRow>
                                       </TableHeader>
                                       <TableBody>
@@ -1418,6 +1490,18 @@ export default function AttendanceLog() {
                                                     </TableCell>
                                                     <TableCell rowSpan={day.sessions.length || 1} className="align-top">
                                                       {formatMinutesLabel(day.dayMinutes)}
+                                                    </TableCell>
+                                                    <TableCell rowSpan={day.sessions.length || 1} className="align-top">
+                                                      {canEditAttendance && (
+                                                        <PeriodDayEditButton workDate={day.workDate} groupId={worker.groupId}
+                                                          onEdit={() => handleEditClick({
+                                                            workerId: worker.workerId,
+                                                            workerName: worker.workerName,
+                                                            groupId: worker.groupId,
+                                                            sessions: day.sessions,
+                                                            workDayStart: day.workDayStart,
+                                                          }, day.workDate)} />
+                                                      )}
                                                     </TableCell>
                                                   </>
                                                 )}
@@ -1451,6 +1535,7 @@ export default function AttendanceLog() {
             <DialogTitle>تعديل سجل الحضور</DialogTitle>
             <DialogDescription>
               تعديل أوقات الحضور والانصراف للعامل: {editingRecord?.workerName}
+              {editingRecord?.workDate && ` — اليوم الوظيفي: ${editingRecord.workDate}`}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4 max-h-[60vh] overflow-y-auto">
@@ -1470,7 +1555,7 @@ export default function AttendanceLog() {
                         updated[idx] = { ...updated[idx], checkInTime: e.target.value };
                         setEditingSessions(updated);
                       }}
-                      disabled={!session.checkInId}
+                      disabled={!session.checkInId || isSubmittingEdit}
                     />
                     {!session.checkInId && <p className="text-xs text-muted-foreground">لا يوجد حضور</p>}
                   </div>
@@ -1484,7 +1569,7 @@ export default function AttendanceLog() {
                         updated[idx] = { ...updated[idx], checkOutTime: e.target.value };
                         setEditingSessions(updated);
                       }}
-                      disabled={!session.checkOutId}
+                      disabled={!session.checkOutId || isSubmittingEdit}
                     />
                     {!session.checkOutId && <p className="text-xs text-muted-foreground">لا يوجد انصراف</p>}
                   </div>
@@ -1493,14 +1578,14 @@ export default function AttendanceLog() {
                   {session.checkInId && (
                     <Button variant="destructive" size="sm"
                       onClick={() => handleDeleteClick(session.checkInId!, 'checkIn')}
-                      disabled={deletePunchMutation.isPending}>
+                      disabled={isSubmittingEdit}>
                       <Trash2 className="h-3 w-3 mr-1" />حذف الحضور
                     </Button>
                   )}
                   {session.checkOutId && (
                     <Button variant="destructive" size="sm"
                       onClick={() => handleDeleteClick(session.checkOutId!, 'checkOut')}
-                      disabled={deletePunchMutation.isPending}>
+                      disabled={isSubmittingEdit}>
                       <Trash2 className="h-3 w-3 mr-1" />حذف الانصراف
                     </Button>
                   )}
@@ -1514,8 +1599,8 @@ export default function AttendanceLog() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setIsEditDialogOpen(false)}>إلغاء</Button>
-            <Button onClick={handleSaveEdit} disabled={updateEventMutation.isPending}>
-              {updateEventMutation.isPending ? 'جاري الحفظ...' : 'حفظ التعديلات'}
+            <Button onClick={handleSaveEdit} disabled={isSubmittingEdit}>
+              {isSubmittingEdit ? 'جاري الحفظ...' : 'حفظ التعديلات'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1668,9 +1753,9 @@ export default function AttendanceLog() {
             <Button 
               variant="destructive" 
               onClick={handleConfirmDelete}
-              disabled={deletePunchMutation.isPending}
+              disabled={isSubmittingEdit}
             >
-              {deletePunchMutation.isPending ? 'جاري الحذف...' : 'حذف'}
+              {isSubmittingEdit ? 'جاري الحذف...' : 'حذف'}
             </Button>
           </DialogFooter>
         </DialogContent>
