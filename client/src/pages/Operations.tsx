@@ -40,7 +40,6 @@ import {
   ShieldAlert,
   Clock,
   PhoneCall,
-  AlertTriangle,
   Search,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -97,8 +96,6 @@ export default function Operations() {
   const [emergencyWorkerId, setEmergencyWorkerId] = useState('');
   const [emergencyCallTime, setEmergencyCallTime] = useState('');
   const [emergencyReason, setEmergencyReason] = useState('');
-  const [gamesClosingTime, setGamesClosingTime] = useState('');
-  const [restaurantsClosingTime, setRestaurantsClosingTime] = useState('');
   const [quickDialogOpen, setQuickDialogOpen] = useState(false);
   const [quickSelectedSiteId, setQuickSelectedSiteId] = useState('');
   const [quickSiteSearch, setQuickSiteSearch] = useState('');
@@ -267,29 +264,10 @@ export default function Operations() {
     onError: (error) => toast.error(error.message),
   });
 
-  const recordClosingTimeMutation = trpc.restaurants.recordClosingTime.useMutation({
-    onSuccess: async () => {
-      toast.success(t.staffingPage.closingTimeSaved);
-      setGamesClosingTime('');
-      setRestaurantsClosingTime('');
-      await refreshOperationalDay();
-    },
-    onError: (error) => toast.error(error.message),
-  });
-
   const costCenterNameById = useMemo(
     () => new Map((costCenters || []).map((cc: any) => [cc.id, cc.name])),
     [costCenters]
   );
-
-  const selectedCostCenter = useMemo(
-    () => (costCenters || []).find((cc: any) => Number(cc.id) === selectedCostCenterId),
-    [costCenters, selectedCostCenterId]
-  );
-  const selectedCostCenterCode = String(selectedCostCenter?.code || '').trim().toUpperCase();
-  const selectedCostCenterName = String(selectedCostCenter?.name || '');
-  const isTolanClosingCenter = selectedCostCenterCode === 'CC01' || selectedCostCenterName.includes('تولان');
-  const isMalqaClosingCenter = selectedCostCenterCode === 'CC06' || selectedCostCenterName.includes('الملقا');
 
   useEffect(() => {
     if (!centerContextReady || visibleCostCenters.some((center) => String(center.id) === costCenterId)) return;
@@ -410,18 +388,7 @@ export default function Operations() {
     () => (operationalRecords || []).filter((row: any) => row.eventType === 'emergency_called' && Number(row.groupId) === Number(groupId)),
     [operationalRecords, groupId]
   );
-  const gamesClosingRecord = useMemo(
-    () => (operationalRecords || []).find((row: any) => row.eventType === 'games_closed'),
-    [operationalRecords]
-  );
-  const restaurantsClosingRecord = useMemo(
-    () => (operationalRecords || []).find((row: any) => row.eventType === 'restaurants_closed'),
-    [operationalRecords]
-  );
-
   const canRecordGroupData = ['supervisor_tolan', 'supervisor_malqa', 'restaurant_operations', 'super_admin'].includes(String(user?.role || ''));
-  const canRecordGamesClosing = isTolanClosingCenter && (user?.role === 'supervisor_tolan' || user?.role === 'super_admin');
-  const canRecordRestaurantsClosing = isMalqaClosingCenter && (user?.role === 'supervisor_malqa' || user?.role === 'super_admin');
 
   const formatFinalTime = (value?: string | null) => {
     if (!value) return '-';
@@ -458,12 +425,6 @@ export default function Operations() {
     });
   };
 
-  const saveClosingTime = (type: 'games_closed' | 'restaurants_closed', time: string) => {
-    if (!workDate || !selectedCostCenterId || !time) return;
-    if (!confirmFinalSave()) return;
-    recordClosingTimeMutation.mutate({ workDate, costCenterId: selectedCostCenterId, type, time });
-  };
-
   const canEditAssignments = !!dayStatus?.capabilities?.canEditAssignments;
 
   const handleWorkDateChange = (value: string) => {
@@ -475,8 +436,6 @@ export default function Operations() {
     setEmergencyWorkerId('');
     setEmergencyCallTime('');
     setEmergencyReason('');
-    setGamesClosingTime('');
-    setRestaurantsClosingTime('');
   };
 
   const requestCloseOperationalDay = () => {
@@ -694,8 +653,8 @@ export default function Operations() {
           </TabsList>
         </Tabs>}
 
-        {activeTab === 'assignment' && (groupId || selectedCostCenterId) && (
-          <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+        {activeTab === 'assignment' && groupId && (
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             {groupId && (
               <Card>
                 <CardHeader>
@@ -793,55 +752,6 @@ export default function Operations() {
               </Card>
             )}
 
-            {selectedCostCenterId > 0 && (isTolanClosingCenter || isMalqaClosingCenter) && (
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-base flex items-center gap-2">
-                    <AlertTriangle className="h-5 w-5" />
-                    {isTolanClosingCenter ? t.staffingPage.parkClosingTitle : t.staffingPage.restaurantsClosingTitle}
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <p className="text-xs text-muted-foreground">{t.staffingPage.parkClosingHint}</p>
-                  {isTolanClosingCenter && (canRecordGamesClosing || gamesClosingRecord) && (
-                    <div className="space-y-2">
-                      <Label>{t.staffingPage.gamesClosingTime}</Label>
-                      {gamesClosingRecord ? (
-                        <div className="rounded-md border bg-muted/30 p-3">
-                          <div className="font-semibold">{formatFinalTime(gamesClosingRecord.eventAt)}</div>
-                          <div className="text-xs text-muted-foreground">{t.staffingPage.finalRecordedBy}: {displayName(gamesClosingRecord.actorName || '-')}</div>
-                        </div>
-                      ) : (
-                        <div className="flex gap-2">
-                          <Input type="time" value={gamesClosingTime} onChange={(event) => setGamesClosingTime(event.target.value)} />
-                          <Button onClick={() => saveClosingTime('games_closed', gamesClosingTime)} disabled={!gamesClosingTime || recordClosingTimeMutation.isPending}>
-                            {t.staffingPage.saveFinal}
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  {isMalqaClosingCenter && (canRecordRestaurantsClosing || restaurantsClosingRecord) && (
-                    <div className="space-y-2">
-                      <Label>{t.staffingPage.restaurantsClosingTime}</Label>
-                      {restaurantsClosingRecord ? (
-                        <div className="rounded-md border bg-muted/30 p-3">
-                          <div className="font-semibold">{formatFinalTime(restaurantsClosingRecord.eventAt)}</div>
-                          <div className="text-xs text-muted-foreground">{t.staffingPage.finalRecordedBy}: {displayName(restaurantsClosingRecord.actorName || '-')}</div>
-                        </div>
-                      ) : (
-                        <div className="flex gap-2">
-                          <Input type="time" value={restaurantsClosingTime} onChange={(event) => setRestaurantsClosingTime(event.target.value)} />
-                          <Button onClick={() => saveClosingTime('restaurants_closed', restaurantsClosingTime)} disabled={!restaurantsClosingTime || recordClosingTimeMutation.isPending}>
-                            {t.staffingPage.saveFinal}
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-            )}
           </div>
         )}
 
@@ -918,8 +828,6 @@ export default function Operations() {
                     setEmergencyWorkerId('');
                     setEmergencyCallTime('');
                     setEmergencyReason('');
-                    setGamesClosingTime('');
-                    setRestaurantsClosingTime('');
                   }}
                 >
                   <SelectTrigger className="w-full">

@@ -17,8 +17,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { attendanceTimeInput } from '@shared/attendance-time';
 import { getGroupCallRoleCenter, isGroupCallCenterAllowed } from '@shared/groupCallCenterScope';
+import { GroupDepartureTimesEditor } from '@/components/GroupDepartureTimesEditor';
 
 type CallGroup = { id: number; name: string; callTime: string | null; eventAt: string | null; actorName: string | null };
+const tolanClosingTypes = ['rides_closed', 'main_gate_closed'] as const;
+type TolanClosingType = typeof tolanClosingTypes[number];
 const scopedRoles = new Set(['supervisor_tolan', 'supervisor_malqa', 'restaurant_operations']);
 const validTime = (value: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 function validDate(value: string) {
@@ -63,6 +66,7 @@ export default function GroupCallTimes() {
   const [costCenterId, setCostCenterId] = useState('');
   const [commonTime, setCommonTime] = useState('');
   const [closingTime, setClosingTime] = useState('');
+  const [tolanClosingTimes, setTolanClosingTimes] = useState<Record<TolanClosingType, string>>({ rides_closed: '', main_gate_closed: '' });
   const [selectedGroupId, setSelectedGroupId] = useState('all');
   const [groupPickerOpen, setGroupPickerOpen] = useState(false);
   const [exceptions, setExceptions] = useState<Record<number, string>>({});
@@ -116,6 +120,7 @@ export default function GroupCallTimes() {
   useEffect(() => {
     setCommonTime('');
     setClosingTime('');
+    setTolanClosingTimes({ rides_closed: '', main_gate_closed: '' });
     setExceptions({});
     setSelectedGroupId('all');
     setGroupPickerOpen(false);
@@ -175,7 +180,44 @@ export default function GroupCallTimes() {
       await utils.restaurants.groupCallTimeManagement.invalidate({ workDate: input.workDate, costCenterId: input.costCenterId });
     },
   });
-  const contextSaving = save.isPending || saveClosing.isPending;
+  const saveDepartures = trpc.restaurants.recordGroupDepartures.useMutation({
+    onSuccess: async (result, input) => {
+      toast.success(interpolate(copy.departuresSaved, { count: result.savedCount }));
+      await Promise.all([
+        utils.restaurants.groupCallTimeManagement.invalidate({ workDate: input.workDate, costCenterId: input.costCenterId }),
+        utils.restaurants.operationalRecords.invalidate({ workDate: input.workDate, costCenterId: input.costCenterId }),
+        utils.restaurants.operationalRecordsReport.invalidate(),
+      ]);
+    },
+    onError: async (error, input) => {
+      toast.error(errorMessage(error.message, copy.saveDeparturesError));
+      await Promise.all([
+        utils.restaurants.groupCallTimeManagement.invalidate({ workDate: input.workDate, costCenterId: input.costCenterId }),
+        utils.restaurants.operationalRecords.invalidate({ workDate: input.workDate, costCenterId: input.costCenterId }),
+        utils.restaurants.operationalRecordsReport.invalidate(),
+      ]);
+    },
+  });
+  const saveTolanClosing = trpc.restaurants.recordTolanClosingTime.useMutation({
+    onSuccess: async (_result, input) => {
+      toast.success(input.type === 'rides_closed' ? copy.ridesClosingSaved : copy.mainGateClosingSaved);
+      setTolanClosingTimes(previous => ({ ...previous, [input.type]: '' }));
+      await Promise.all([
+        utils.restaurants.groupCallTimeManagement.invalidate({ workDate: input.workDate, costCenterId: input.costCenterId }),
+        utils.restaurants.operationalRecords.invalidate({ workDate: input.workDate, costCenterId: input.costCenterId }),
+        utils.restaurants.operationalRecordsReport.invalidate(),
+      ]);
+    },
+    onError: async (error, input) => {
+      toast.error(errorMessage(error.message, copy.saveClosingError));
+      await Promise.all([
+        utils.restaurants.groupCallTimeManagement.invalidate({ workDate: input.workDate, costCenterId: input.costCenterId }),
+        utils.restaurants.operationalRecords.invalidate({ workDate: input.workDate, costCenterId: input.costCenterId }),
+        utils.restaurants.operationalRecordsReport.invalidate(),
+      ]);
+    },
+  });
+  const contextSaving = save.isPending || saveClosing.isPending || saveDepartures.isPending || saveTolanClosing.isPending;
   const editingDisabled = contextSaving || management.isFetching || !canSave;
   const closingEditingDisabled = contextSaving || management.isFetching || !contextReady
     || !management.data || management.isError || !canRecordClosingTime || !!closingRecord;
@@ -183,6 +225,14 @@ export default function GroupCallTimes() {
     if (closingEditingDisabled || !closingType || !validTime(closingTime)) return;
     if (!window.confirm(interpolate(copy.confirmClosing, { closing: closingLabel, date: workDate }))) return;
     saveClosing.mutate({ workDate, costCenterId: selectedCenterId, type: closingType, time: closingTime });
+  };
+  const tolanClosingLabel = (type: TolanClosingType) => type === 'rides_closed' ? copy.ridesClosing : copy.mainGateClosing;
+  const handleSaveTolanClosing = (type: TolanClosingType) => {
+    if (contextSaving || management.isFetching || !contextReady || !management.data || management.isError
+      || closingType !== 'games_closed' || !canRecordClosingTime
+      || management.data.tolanClosingRecords?.some(record => record.eventType === type) || !validTime(tolanClosingTimes[type])) return;
+    if (!window.confirm(interpolate(copy.confirmClosing, { closing: tolanClosingLabel(type), date: workDate }))) return;
+    saveTolanClosing.mutate({ workDate, costCenterId: selectedCenterId, type, time: tolanClosingTimes[type] });
   };
   const handleSave = () => {
     if (!contextReady || editingDisabled || !validTime(commonTime) || hasInvalidException || !unsavedGroups.length) return;
@@ -266,6 +316,16 @@ export default function GroupCallTimes() {
               {!canSave && <p className="text-xs text-muted-foreground">{unsavedGroups.length === 0 ? copy.allTimesFinal : copy.callsReadOnly}</p>}
             </CardContent>
           </Card>}
+        {contextReady && closingType && management.data && groups.length > 0 && <GroupDepartureTimesEditor
+          key={`${workDate}:${selectedCenterId}`}
+          workDate={workDate}
+          groups={groups}
+          records={management.data.departureRecords || []}
+          canSave={!!management.data.canSaveDepartures}
+          disabled={contextSaving || management.isFetching || management.isError}
+          isPending={saveDepartures.isPending}
+          onSave={draft => saveDepartures.mutate({ ...draft, workDate, costCenterId: selectedCenterId })}
+        />}
         {contextReady && closingType && !management.isLoading && !management.isError && management.data && <Card>
           <CardHeader className="border-b"><CardTitle className="flex items-center gap-2 text-base"><Clock className="h-5 w-5 text-primary" />{closingLabel}<Badge variant="outline" className="ms-auto">{workDate}</Badge></CardTitle></CardHeader>
           <CardContent className="space-y-3 pt-6">
@@ -280,6 +340,24 @@ export default function GroupCallTimes() {
               : <p className="text-xs text-muted-foreground">{canRecordClosingTime ? copy.closingHint : copy.closingReadOnly}</p>}
           </CardContent>
         </Card>}
+        {contextReady && closingType === 'games_closed' && !management.isLoading && !management.isError && management.data && <div className="grid gap-4 sm:grid-cols-2">
+          {tolanClosingTypes.map(type => {
+            const record = management.data.tolanClosingRecords?.find(record => record.eventType === type);
+            const fieldDisabled = contextSaving || management.isFetching || !canRecordClosingTime || !!record;
+            return <Card key={type}>
+              <CardHeader className="border-b"><CardTitle className="flex items-center gap-2 text-base"><Clock className="h-5 w-5 text-primary" />{tolanClosingLabel(type)}<Badge variant="outline" className="ms-auto">{workDate}</Badge></CardTitle></CardHeader>
+              <CardContent className="space-y-3 pt-6">
+                <div className="space-y-2"><Label htmlFor={`tolan-${type}-time`}>{tolanClosingLabel(type)}</Label>
+                  <Input id={`tolan-${type}-time`} type="time" lang={language} value={record ? attendanceTimeInput(record.eventAt) : tolanClosingTimes[type]}
+                    disabled={fieldDisabled} onChange={event => setTolanClosingTimes(previous => ({ ...previous, [type]: event.target.value }))} />
+                </div>
+                {!record && canRecordClosingTime && <Button onClick={() => handleSaveTolanClosing(type)} disabled={fieldDisabled || !validTime(tolanClosingTimes[type])}><Save className="h-4 w-4" />{saveTolanClosing.isPending && saveTolanClosing.variables?.type === type ? copy.saving : copy.saveClosing}</Button>}
+                {record ? <p className="flex items-center gap-1 text-xs text-muted-foreground"><LockKeyhole className="h-3.5 w-3.5" />{timeLabel(attendanceTimeInput(record.eventAt))} · {copy.finalSaved} — {copy.recordedBy}: {displayName(record.actorName || '-')}</p>
+                  : <p className="text-xs text-muted-foreground">{canRecordClosingTime ? copy.closingHint : copy.closingReadOnly}</p>}
+              </CardContent>
+            </Card>;
+          })}
+        </div>}
       </TabsContent>
       {canViewArchive && <TabsContent value="archive" className="mt-4 space-y-4">
         <Card><CardHeader><CardTitle className="text-base">{copy.archiveTitle}</CardTitle></CardHeader><CardContent className="grid gap-4 sm:grid-cols-2"><div className="space-y-2"><Label htmlFor="calls-archive-start">{copy.archiveFrom}</Label><Input id="calls-archive-start" type="date" lang={language} min={startLimit || undefined} max={today || undefined} value={archiveStart} onChange={event => setArchiveStart(event.target.value)} /></div><div className="space-y-2"><Label htmlFor="calls-archive-end">{copy.archiveTo}</Label><Input id="calls-archive-end" type="date" lang={language} min={archiveStart || startLimit || undefined} max={today || undefined} value={archiveEnd} onChange={event => setArchiveEnd(event.target.value)} /></div></CardContent></Card>

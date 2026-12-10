@@ -38,7 +38,9 @@ const fixture = vi.hoisted(() => {
         state.audit.push(...rows);
       } else {
         if (state.duplicateInsert) throw Object.assign(new Error('Synthetic concurrent duplicate'), { code: 'ER_DUP_ENTRY' });
-        state.events.push(...rows.map((row, i) => ({ id: state.events.length + i + 1, ...row })));
+        const firstId = state.events.length + 1;
+        state.events.push(...rows.map((row, i) => ({ id: firstId + i, ...row })));
+        return [{ insertId: firstId }];
       }
       return [{ insertId: 1 }];
     } })),
@@ -59,16 +61,18 @@ const fixture = vi.hoisted(() => {
     }
   });
   return { state, db,
-    management: vi.fn(), record: vi.fn(), history: vi.fn() };
+    management: vi.fn(), record: vi.fn(), departures: vi.fn(), closing: vi.fn(), history: vi.fn() };
 });
 
 vi.mock('../db/connection', () => ({ getDb: vi.fn(async () => fixture.db) }));
 vi.mock('../attendance-logic', () => ({ getAdministrativeWorkDate: () => '2026-12-09' }));
-vi.mock('../db', () => ({ getGroupCallTimeManagement: fixture.management, recordGroupCalls: fixture.record, getGroupCallHistory: fixture.history }));
+vi.mock('../db', () => ({ getGroupCallTimeManagement: fixture.management, recordGroupCalls: fixture.record,
+  recordGroupDepartures: fixture.departures, recordTolanClosingTime: fixture.closing, getGroupCallHistory: fixture.history }));
 vi.mock('../notifications', () => ({ sendNotification: vi.fn() }));
 
 import { auditLog, groups, operationalDayEvents } from '../../drizzle/schema';
-import { createFinalOperationalRecord, getGroupCallTimeManagement, getGroupCallHistory, recordGroupCalls } from '../db/operational-days';
+import { createFinalOperationalRecord, getGroupCallTimeManagement, getGroupCallHistory, recordGroupCalls,
+  recordGroupDepartures, recordTolanClosingTime } from '../db/operational-days';
 import { restaurantsRouter } from '../routers/restaurants';
 import { router } from '../_core/trpc';
 
@@ -100,8 +104,10 @@ beforeEach(() => {
   fixture.state.duplicateInsert = false;
   fixture.state.eventTable = operationalDayEvents;
   fixture.state.auditTable = auditLog;
-  fixture.management.mockResolvedValue({ groups: [], closingRecords: [], canSave: true });
+  fixture.management.mockResolvedValue({ groups: [], closingRecords: [], departureRecords: [], tolanClosingRecords: [], canSave: true, canSaveDepartures: true });
   fixture.record.mockResolvedValue({ savedCount: 2, existingCount: 0 });
+  fixture.departures.mockResolvedValue({ savedCount: 2, existingCount: 0 });
+  fixture.closing.mockResolvedValue({ id: 1 });
   fixture.history.mockResolvedValue([]);
 });
 
@@ -109,7 +115,7 @@ describe('group call time management data', () => {
   it('shows the saved final time beside its group and preserves unsaved groups', async () => {
     scopedRows([{ groupId: 11, eventAt: '2026-12-10 01:09:00', actorName: 'مشرف تولان' }]);
     const result = await getGroupCallTimeManagement({ ...actor, workDate: date, costCenterId: 1 });
-    expect(result).toEqual({ canSave: true, closingRecords: [], groups: [
+    expect(result).toEqual({ canSave: true, canSaveDepartures: true, closingRecords: [], departureRecords: [], tolanClosingRecords: [], groups: [
       { ...groupRows[0], callTime: '01:09', eventAt: '2026-12-10 01:09:00', actorName: 'مشرف تولان' },
       { ...groupRows[1], callTime: null, eventAt: null, actorName: null },
     ] });
@@ -124,7 +130,9 @@ describe('group call time management data', () => {
     expect(result.closingRecords).toEqual([closingRecord]);
     expect(result.groups).toHaveLength(2);
     expect(result.canSave).toBe(true);
-    const predicate = new MySqlDialect().sqlToQuery(fixture.state.queries.at(-1)!.where as never);
+    const closingQuery = fixture.state.queries.find(query => query.table === operationalDayEvents
+      && new MySqlDialect().sqlToQuery(query.where as never).params.includes('restaurants_closed'))!;
+    const predicate = new MySqlDialect().sqlToQuery(closingQuery.where as never);
     expect(predicate.sql).toContain('`operational_day_events`.`work_date` = ?');
     expect(predicate.sql).toContain('`operational_day_events`.`cost_center_id` = ?');
     expect(predicate.sql).toContain('`operational_day_events`.`event_type` in (?, ?)');
@@ -138,7 +146,7 @@ describe('group call time management data', () => {
       [{ id: 1, allGroups: 1 }], [{ id: 2, code: 'CC06', name: 'الملقا' }], [{ allGroups: 1 }], [], [closingRecord],
     );
     const result = await getGroupCallTimeManagement({ ...actor, actorRole: 'supervisor_malqa', workDate: date, costCenterId: 2 });
-    expect(result).toEqual({ groups: [], closingRecords: [closingRecord], canSave: false });
+    expect(result).toEqual({ groups: [], closingRecords: [closingRecord], departureRecords: [], tolanClosingRecords: [], canSave: false, canSaveDepartures: false });
     expect(fixture.state.queries.filter(query => query.table === operationalDayEvents)).toHaveLength(1);
     const predicate = new MySqlDialect().sqlToQuery(fixture.state.queries.at(-1)!.where as never);
     expect(predicate.params).toEqual([date, 2, 'games_closed', 'restaurants_closed']);
@@ -417,5 +425,235 @@ describe('group-call management API', () => {
   ])('rejects invalid or spoofed requests before storage: %j', async invalid => {
     await expect(api('super_admin').recordGroupCalls(invalid as never)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(fixture.record).not.toHaveBeenCalled();
+  });
+});
+
+describe('additional group departure and Tolan closing management', () => {
+  it.each(roleCenters)('reads $role departures independently of call times and scopes them to the assigned active groups', async ({ role, own }) => {
+    scopedRows([], true, own);
+    const departure = { eventType: 'group_departure_agreed', groupId: 11, eventAt: '2026-12-10 02:00:00', actorName: 'موظف التشغيل' };
+    fixture.state.queue.push([], [departure], []);
+    const result = await getGroupCallTimeManagement({ ...actor, actorRole: role, workDate: date, costCenterId: own.id });
+    expect(result.groups).toEqual([{ ...groupRows[0], callTime: null, eventAt: null, actorName: null }]);
+    expect(result.departureRecords).toEqual([{ groupId: 11, eventAt: departure.eventAt, actorName: departure.actorName }]);
+    expect(result.canSave).toBe(true);
+    expect(result.canSaveDepartures).toBe(false);
+    const query = fixture.state.queries.find(row => row.table === operationalDayEvents
+      && new MySqlDialect().sqlToQuery(row.where as never).params.includes('group_departure_agreed'))!;
+    const predicate = new MySqlDialect().sqlToQuery(query.where as never);
+    expect(predicate.params).toEqual([date, own.id, 'group_departure_agreed', 11]);
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it('reads separate park, ride and gate closing times without requiring groups or conflating the legacy record', async () => {
+    const center = roleCenters[0].own;
+    const park = { eventType: 'games_closed', eventAt: `${date} 23:00:00`, actorName: 'موظف تولان' };
+    const rides = { eventType: 'rides_closed', eventAt: `${date} 23:30:00`, actorName: 'موظف تولان' };
+    const gate = { eventType: 'main_gate_closed', eventAt: '2026-12-10 01:00:00', actorName: 'موظف تولان' };
+    fixture.state.queue.push([{ id: 1, allGroups: 1 }], [center], [{ allGroups: 1 }], [], [park], [rides, gate]);
+    const result = await getGroupCallTimeManagement({ ...actor, workDate: date, costCenterId: center.id });
+    expect(result).toMatchObject({ groups: [], closingRecords: [park], tolanClosingRecords: [rides, gate], departureRecords: [], canSaveDepartures: false });
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it('does not query Tolan-only closing records for Malqa', async () => {
+    scopedRows([], false, roleCenters[1].own);
+    const result = await getGroupCallTimeManagement({ ...actor, actorRole: 'supervisor_malqa', workDate: date, costCenterId: 2 });
+    expect(result.tolanClosingRecords).toEqual([]);
+    expect(fixture.state.queries.filter(query => query.table === operationalDayEvents)
+      .some(query => new MySqlDialect().sqlToQuery(query.where as never).params.includes('rides_closed'))).toBe(false);
+    expect(result.canSaveDepartures).toBe(true);
+  });
+
+  it('keeps departures read-only for administrative readers and future days', async () => {
+    fixture.state.queue.push([roleCenters[0].own], groupRows, [], [], [], []);
+    expect((await getGroupCallTimeManagement({ ...actor, actorRole: 'admin_affairs', workDate: date, costCenterId: 1 })).canSaveDepartures).toBe(false);
+    scopedRows();
+    expect((await getGroupCallTimeManagement({ ...actor, workDate: '2026-12-10', costCenterId: 1 })).canSaveDepartures).toBe(false);
+  });
+
+  it('does not offer departure writes at unrelated centers while preserving existing call-time behavior', async () => {
+    scopedRows([], false, { id: 9, code: 'CC99', name: 'مركز آخر' });
+    const result = await getGroupCallTimeManagement({ ...actor, actorRole: 'restaurant_operations', workDate: date, costCenterId: 9 });
+    expect(result.canSave).toBe(true);
+    expect(result.canSaveDepartures).toBe(false);
+    expect(result.departureRecords).toEqual([]);
+    expect(result.tolanClosingRecords).toEqual([]);
+  });
+});
+
+describe('atomic agreed group departure saves', () => {
+  it.each(roleCenters)('saves the common departure and exception in $role center on the original work date after midnight', async ({ role, own }) => {
+    scopedRows([], false, own);
+    await expect(recordGroupDepartures({ ...input, actorRole: role, costCenterId: own.id, time: '01:30', exceptions: [{ groupId: 12, time: '04:40' }] }))
+      .resolves.toEqual({ savedCount: 2, existingCount: 0 });
+    expect(fixture.state.events).toMatchObject([
+      { eventType: 'group_departure_agreed', eventKey: 'group_departure_agreed:11', workDate: date, eventAt: '2026-12-10 01:30:00', costCenterId: own.id },
+      { eventType: 'group_departure_agreed', eventKey: 'group_departure_agreed:12', workDate: date, eventAt: `${date} 04:40:00`, costCenterId: own.id },
+    ]);
+    expect(fixture.state.audit.map(row => [row.action, row.recordId])).toEqual([['RECORD_GROUP_DEPARTURE_TIME', 1], ['RECORD_GROUP_DEPARTURE_TIME', 2]]);
+    expect(fixture.state.transactions).toEqual(['begin', 'commit']);
+  });
+
+  it('keeps the group call and departure as separate final records for the same work day and group', async () => {
+    scopedRows(); await recordGroupCalls(input);
+    const originalCalls = fixture.state.events.slice();
+    scopedRows(); await recordGroupDepartures({ ...input, time: '23:45', exceptions: [] });
+    expect(fixture.state.events.slice(0, 2)).toEqual(originalCalls);
+    expect(fixture.state.events.map(row => row.eventKey)).toEqual(['group_called:11', 'group_called:12', 'group_departure_agreed:11', 'group_departure_agreed:12']);
+    expect(fixture.state.events.slice(2).every(row => row.eventAt === `${date} 23:45:00`)).toBe(true);
+  });
+
+  it('rolls back all departure records when audit persistence fails', async () => {
+    scopedRows(); fixture.state.failAudit = true;
+    await expect(recordGroupDepartures(input)).rejects.toThrow('Synthetic audit');
+    expect(fixture.state.events).toEqual([]);
+    expect(fixture.state.audit).toEqual([]);
+    expect(fixture.state.transactions).toEqual(['begin', 'rollback']);
+  });
+
+  it('refuses to overwrite an already-final departure', async () => {
+    scopedRows([{ id: 99 }]);
+    await expect(recordGroupDepartures(input)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(fixture.state.writes).toEqual([]);
+    expect(fixture.state.transactions).toEqual(['begin', 'rollback']);
+  });
+
+  it('maps a concurrent departure duplicate to CONFLICT with no partial records', async () => {
+    scopedRows(); fixture.state.duplicateInsert = true;
+    await expect(recordGroupDepartures(input)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(fixture.state.events).toEqual([]);
+    expect(fixture.state.audit).toEqual([]);
+    expect(fixture.state.transactions).toEqual(['begin', 'rollback']);
+  });
+
+  it.each(['admin_affairs', 'accountant', 'guard', 'live_attendance_viewer'])('denies %s before reading or writing departures', async role => {
+    await expect(recordGroupDepartures({ ...input, actorRole: role })).rejects.toThrow('ليس لديك صلاحية');
+    expect(fixture.state.queries).toEqual([]);
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it.each(roleCenters)('denies $role departure writes into the opposite center even when assigned to both', async ({ role, other }) => {
+    fixture.state.queue.push([{ id: 1, allGroups: 1 }], [other]);
+    await expect(recordGroupDepartures({ ...input, actorRole: role, costCenterId: other.id })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fixture.state.events).toEqual([]);
+    expect(fixture.state.audit).toEqual([]);
+  });
+
+  it('denies departures at an unrelated center for the generic operations role', async () => {
+    scopedRows([], false, { id: 9, code: 'CC99', name: 'مركز آخر' });
+    await expect(recordGroupDepartures({ ...input, actorRole: 'restaurant_operations', costCenterId: 9 })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it('refuses a group outside the assigned active groups without partial departure saves', async () => {
+    scopedRows([], true);
+    await expect(recordGroupDepartures(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fixture.state.writes).toEqual([]);
+  });
+});
+
+describe('atomic additional Tolan closing saves', () => {
+  const closingInput = { ...actor, workDate: date, costCenterId: 1, type: 'rides_closed' as const, time: '01:30' };
+  const closingScope = (existing: any[] = []) => fixture.state.queue.push([{ id: 1, allGroups: 1 }], [roleCenters[0].own], existing);
+
+  it.each(['rides_closed', 'main_gate_closed'] as const)('saves %s and its audit atomically with the correct operational day', async type => {
+    closingScope();
+    const result = await recordTolanClosingTime({ ...closingInput, type });
+    expect(result).toMatchObject({ id: 1, workDate: date, type, eventAt: '2026-12-10 01:30:00' });
+    expect(fixture.state.events).toMatchObject([{ eventType: type, eventKey: type, costCenterId: 1, workDate: date, eventAt: result.eventAt }]);
+    expect(fixture.state.audit).toMatchObject([{ recordId: result.id, action: type === 'rides_closed' ? 'RECORD_RIDES_CLOSING_TIME' : 'RECORD_MAIN_GATE_CLOSING_TIME' }]);
+    expect(fixture.state.queries.filter(query => query.lock === 'update')).toHaveLength(2);
+    expect(fixture.state.transactions).toEqual(['begin', 'commit']);
+  });
+
+  it('preserves the existing park closing and independently stores ride and main-gate closings', async () => {
+    const park = { id: 1, eventType: 'games_closed', eventKey: 'games_closed', workDate: date, costCenterId: 1, eventAt: `${date} 23:00:00` };
+    fixture.state.events.push(park);
+    closingScope(); await recordTolanClosingTime(closingInput);
+    closingScope(); await recordTolanClosingTime({ ...closingInput, type: 'main_gate_closed', time: '02:00' });
+    expect(fixture.state.events[0]).toEqual(park);
+    expect(fixture.state.events.map(row => row.eventKey)).toEqual(['games_closed', 'rides_closed', 'main_gate_closed']);
+    expect(fixture.state.audit.map(row => row.recordId)).toEqual([2, 3]);
+  });
+
+  it.each(['supervisor_malqa', 'restaurant_operations', 'admin_affairs', 'accountant', 'guard'])('denies %s before querying additional Tolan closings', async role => {
+    await expect(recordTolanClosingTime({ ...closingInput, actorRole: role })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fixture.state.queries).toEqual([]);
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it('denies a Tolan closing in Malqa even for super admin', async () => {
+    fixture.state.queue.push([roleCenters[1].own]);
+    await expect(recordTolanClosingTime({ ...closingInput, actorRole: 'super_admin', costCenterId: 2 })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it('denies a supervisor without assignment to the Tolan center', async () => {
+    fixture.state.queue.push([]);
+    await expect(recordTolanClosingTime(closingInput)).rejects.toThrow('ليس لديك صلاحية');
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it('rolls back the closing when audit persistence fails', async () => {
+    closingScope(); fixture.state.failAudit = true;
+    await expect(recordTolanClosingTime(closingInput)).rejects.toThrow('Synthetic audit');
+    expect(fixture.state.events).toEqual([]);
+    expect(fixture.state.audit).toEqual([]);
+    expect(fixture.state.transactions).toEqual(['begin', 'rollback']);
+  });
+
+  it('does not replace an existing closing and maps a concurrent duplicate to CONFLICT', async () => {
+    closingScope([{ id: 99 }]);
+    await expect(recordTolanClosingTime(closingInput)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(fixture.state.writes).toEqual([]);
+    closingScope(); fixture.state.duplicateInsert = true;
+    await expect(recordTolanClosingTime(closingInput)).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(fixture.state.events).toEqual([]);
+    expect(fixture.state.audit).toEqual([]);
+  });
+
+  it.each(['2026-02-30', '2026-09-15', '2026-12-10'])('refuses invalid or unavailable work date %s before querying', async workDate => {
+    await expect(recordTolanClosingTime({ ...closingInput, workDate })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(fixture.state.queries).toEqual([]);
+  });
+});
+
+describe('additional operational times API permissions and validation', () => {
+  it.each(['super_admin', 'supervisor_tolan', 'supervisor_malqa', 'restaurant_operations'])('allows %s departure writes with a server-derived actor', async role => {
+    await api(role).recordGroupDepartures(request);
+    expect(fixture.departures).toHaveBeenCalledWith({ ...request, actorUserId: 7, actorRole: role });
+  });
+
+  it.each([null, 'admin_affairs', 'accountant', 'guard', 'live_attendance_viewer'])('blocks %s departure API requests before storage', async role => {
+    await expect(api(role).recordGroupDepartures(request)).rejects.toMatchObject({ code: role ? 'FORBIDDEN' : 'UNAUTHORIZED' });
+    expect(fixture.departures).not.toHaveBeenCalled();
+  });
+
+  it.each(['super_admin', 'supervisor_tolan'])('allows %s to submit Tolan closing records with a server-derived actor', async role => {
+    const closing = { workDate: date, costCenterId: 1, type: 'main_gate_closed' as const, time: '23:00' };
+    await api(role).recordTolanClosingTime(closing);
+    expect(fixture.closing).toHaveBeenCalledWith({ ...closing, actorUserId: 7, actorRole: role });
+  });
+
+  it.each([null, 'supervisor_malqa', 'restaurant_operations', 'admin_affairs', 'accountant', 'guard', 'live_attendance_viewer'])('blocks %s Tolan closing API requests before storage', async role => {
+    await expect(api(role).recordTolanClosingTime({ workDate: date, costCenterId: 1, type: 'rides_closed', time: '23:00' }))
+      .rejects.toMatchObject({ code: role ? 'FORBIDDEN' : 'UNAUTHORIZED' });
+    expect(fixture.closing).not.toHaveBeenCalled();
+  });
+
+  it.each([{ ...request, actorRole: 'super_admin' }, { ...request, groupIds: [11, 11] },
+    { ...request, exceptions: [{ groupId: 99, time: '12:00' }] }, { ...request, time: '24:00' }])('rejects malformed or spoofed departure request %j', async invalid => {
+    await expect(api('super_admin').recordGroupDepartures(invalid as never)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(fixture.departures).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { workDate: date, costCenterId: 1, type: 'games_closed', time: '23:00' },
+    { workDate: date, costCenterId: 1, type: 'rides_closed', time: '24:00' },
+    { workDate: date, costCenterId: 1, type: 'rides_closed', time: '23:00', actorUserId: 99 },
+  ])('rejects a malformed or spoofed Tolan closing request %j', async invalid => {
+    await expect(api('super_admin').recordTolanClosingTime(invalid as never)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(fixture.closing).not.toHaveBeenCalled();
   });
 });

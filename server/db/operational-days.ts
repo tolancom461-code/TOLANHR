@@ -761,6 +761,16 @@ const OPERATIONAL_RECORD_ROLES = new Set([
 ]);
 
 const GROUP_CALL_READ_ROLES = new Set(Array.from(OPERATIONAL_RECORD_ROLES).concat('admin_affairs'));
+type GroupOperationalTimeType = 'group_called' | 'group_departure_agreed';
+type TolanClosingTimeType = 'rides_closed' | 'main_gate_closed';
+type GroupOperationalTimeInput = {
+  workDate: string; costCenterId: number; groupIds: number[]; time: string;
+  exceptions: Array<{ groupId: number; time: string }>; actorUserId: number; actorRole: string;
+};
+
+function isGroupTimingCenter(center: { code?: string | null; name: string }) {
+  return isGroupCallCenterAllowed('supervisor_tolan', center) || isGroupCallCenterAllowed('supervisor_malqa', center);
+}
 
 function validateGroupCallDate(value: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -796,13 +806,13 @@ async function getScopedCallGroups(costCenterId: number, actorUserId: number, ac
   if (!center) throw new TRPCError({ code: 'BAD_REQUEST', message: 'مركز التكلفة المحدد غير موجود' });
   assertGroupCallCenter(actorRole, center);
   const allowedIds = await getAllowedOperationalGroupIds(actorUserId, actorRole, costCenterId, database);
-  if (allowedIds && allowedIds.length === 0) return [] as Array<{ id: number; name: string }>;
+  if (allowedIds && allowedIds.length === 0) return { center, groups: [] as Array<{ id: number; name: string }> };
   const query = database.select({ id: groups.id, name: groups.name }).from(groups).where(and(
     eq(groups.costCenterId, costCenterId),
     eq(groups.isActive, 1),
     ...(allowedIds ? [inArray(groups.id, allowedIds)] : []),
   )).orderBy(groups.id);
-  return await (lock ? query.for('update') : query) as Array<{ id: number; name: string }>;
+  return { center, groups: await (lock ? query.for('update') : query) as Array<{ id: number; name: string }> };
 }
 
 export async function getGroupCallTimeManagement(params: {
@@ -812,7 +822,7 @@ export async function getGroupCallTimeManagement(params: {
   const workDate = validateGroupCallDate(params.workDate);
   const db = await getDb();
   if (!db) throw new Error('Database not available');
-  const visibleGroups = await getScopedCallGroups(params.costCenterId, params.actorUserId, params.actorRole, db);
+  const { center, groups: visibleGroups } = await getScopedCallGroups(params.costCenterId, params.actorUserId, params.actorRole, db);
   const records = visibleGroups.length === 0 ? [] : await db.select({
     groupId: operationalDayEvents.groupId,
     eventAt: operationalDayEvents.eventAt,
@@ -842,16 +852,53 @@ export async function getGroupCallTimeManagement(params: {
     (record.eventType === 'games_closed' || record.eventType === 'restaurants_closed') && record.eventAt
       ? [{ eventType: record.eventType, eventAt: record.eventAt, actorName: record.actorName }]
       : []);
-  return { groups: result, closingRecords, canSave: OPERATIONAL_RECORD_ROLES.has(params.actorRole)
-    && workDate >= OPERATIONAL_DAY_CONTROL_START_DATE && workDate <= getCurrentWorkDate()
-    && result.some(group => !group.eventAt) };
+  const departureRows = !isGroupTimingCenter(center) || visibleGroups.length === 0 ? [] : await db.select({
+    eventType: operationalDayEvents.eventType,
+    groupId: operationalDayEvents.groupId,
+    eventAt: operationalDayEvents.eventAt,
+    actorName: users.fullName,
+  }).from(operationalDayEvents).leftJoin(users, eq(operationalDayEvents.actorUserId, users.id)).where(and(
+    eq(operationalDayEvents.workDate, workDate),
+    eq(operationalDayEvents.costCenterId, params.costCenterId),
+    eq(operationalDayEvents.eventType, 'group_departure_agreed'),
+    inArray(operationalDayEvents.groupId, visibleGroups.map(group => group.id)),
+  ));
+  const departureRecords = departureRows.flatMap(record =>
+    record.eventType === 'group_departure_agreed' && record.groupId !== null && record.eventAt
+      ? [{ groupId: record.groupId, eventAt: record.eventAt, actorName: record.actorName }]
+      : []);
+  const tolanClosingRows = !isGroupCallCenterAllowed('supervisor_tolan', center) ? [] : await db.select({
+    eventType: operationalDayEvents.eventType,
+    eventAt: operationalDayEvents.eventAt,
+    actorName: users.fullName,
+  }).from(operationalDayEvents).leftJoin(users, eq(operationalDayEvents.actorUserId, users.id)).where(and(
+    eq(operationalDayEvents.workDate, workDate),
+    eq(operationalDayEvents.costCenterId, params.costCenterId),
+    inArray(operationalDayEvents.eventType, ['rides_closed', 'main_gate_closed']),
+  ));
+  const tolanClosingRecords = tolanClosingRows.flatMap(record =>
+    (record.eventType === 'rides_closed' || record.eventType === 'main_gate_closed') && record.eventAt
+      ? [{ eventType: record.eventType, eventAt: record.eventAt, actorName: record.actorName }]
+      : []);
+  const canWriteDay = OPERATIONAL_RECORD_ROLES.has(params.actorRole)
+    && workDate >= OPERATIONAL_DAY_CONTROL_START_DATE && workDate <= getCurrentWorkDate();
+  const departureGroupIds = new Set(departureRecords.map(record => record.groupId));
+  return { groups: result, closingRecords, departureRecords, tolanClosingRecords,
+    canSave: canWriteDay && result.some(group => !group.eventAt),
+    canSaveDepartures: canWriteDay && isGroupTimingCenter(center) && visibleGroups.some(group => !departureGroupIds.has(group.id)) };
 }
 
-export async function recordGroupCalls(params: {
-  workDate: string; costCenterId: number; groupIds: number[]; time: string;
-  exceptions: Array<{ groupId: number; time: string }>; actorUserId: number; actorRole: string;
-}) {
-  assertRecordRole(params.actorRole, 'group_called');
+export async function recordGroupCalls(params: GroupOperationalTimeInput) {
+  return recordGroupOperationalTimes(params, 'group_called');
+}
+
+export async function recordGroupDepartures(params: GroupOperationalTimeInput) {
+  return recordGroupOperationalTimes(params, 'group_departure_agreed');
+}
+
+async function recordGroupOperationalTimes(params: GroupOperationalTimeInput, type: GroupOperationalTimeType) {
+  assertRecordRole(params.actorRole, type);
+  const isDeparture = type === 'group_departure_agreed';
   const workDate = validateGroupCallDate(params.workDate);
   if (workDate < OPERATIONAL_DAY_CONTROL_START_DATE || workDate > getCurrentWorkDate()) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'لا يمكن الحفظ خارج نطاق الأيام التشغيلية المتاحة' });
@@ -874,7 +921,10 @@ export async function recordGroupCalls(params: {
   if (!db) throw new Error('Database not available');
   try {
     return await db.transaction(async tx => {
-      const visibleGroups = await getScopedCallGroups(params.costCenterId, params.actorUserId, params.actorRole, tx, true);
+      const { center, groups: visibleGroups } = await getScopedCallGroups(params.costCenterId, params.actorUserId, params.actorRole, tx, true);
+      if (isDeparture && !isGroupTimingCenter(center)) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'وقت خروج المجموعة متاح لمركزي تولان والملقا فقط' });
+      }
       const allowedIds = new Set(visibleGroups.map(group => group.id));
       if (params.groupIds.some(id => !allowedIds.has(id))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'توجد مجموعة غير متاحة لك أو لا تتبع المركز المحدد' });
@@ -882,15 +932,17 @@ export async function recordGroupCalls(params: {
       const existing = await tx.select({ id: operationalDayEvents.id }).from(operationalDayEvents).where(and(
         eq(operationalDayEvents.workDate, workDate),
         eq(operationalDayEvents.costCenterId, params.costCenterId),
-        eq(operationalDayEvents.eventType, 'group_called'),
+        eq(operationalDayEvents.eventType, type),
         inArray(operationalDayEvents.groupId, params.groupIds),
       )).for('update');
       if (existing.length > 0) {
-        throw new TRPCError({ code: 'CONFLICT', message: 'تم تثبيت وقت إحدى المجموعات مسبقاً. حدّث الصفحة ثم احفظ المجموعات المتبقية' });
+        throw new TRPCError({ code: 'CONFLICT', message: isDeparture
+          ? 'تم تثبيت وقت خروج إحدى المجموعات مسبقاً. حدّث الصفحة ثم احفظ المجموعات المتبقية'
+          : 'تم تثبيت وقت إحدى المجموعات مسبقاً. حدّث الصفحة ثم احفظ المجموعات المتبقية' });
       }
       const rows = params.groupIds.map(groupId => ({
-        workDate, costCenterId: params.costCenterId, eventType: 'group_called' as const,
-        eventKey: getFinalRecordKey('group_called', groupId), groupId,
+        workDate, costCenterId: params.costCenterId, eventType: type,
+        eventKey: getFinalRecordKey(type, groupId), groupId,
         actorUserId: params.actorUserId,
         eventAt: resolveOperationalEventAt(workDate, exceptionTimes.get(groupId) ?? params.time),
       }));
@@ -899,21 +951,78 @@ export async function recordGroupCalls(params: {
         .from(operationalDayEvents).where(and(
           eq(operationalDayEvents.workDate, workDate),
           eq(operationalDayEvents.costCenterId, params.costCenterId),
-          eq(operationalDayEvents.eventType, 'group_called'),
+          eq(operationalDayEvents.eventType, type),
           inArray(operationalDayEvents.groupId, params.groupIds),
         ));
       const ids = new Map(inserted.map(record => [record.groupId, record.id]));
-      if (ids.size !== rows.length) throw new Error('تعذر تأكيد حفظ أوقات الاستدعاء');
+      if (ids.size !== rows.length) throw new Error(isDeparture ? 'تعذر تأكيد حفظ أوقات خروج المجموعات' : 'تعذر تأكيد حفظ أوقات الاستدعاء');
       // Write audit records in the same transaction; any failure rolls back the whole save.
       await tx.insert(auditLog).values(rows.map(row => ({
-        userId: params.actorUserId, action: 'RECORD_GROUP_CALL_TIME', tableName: 'operational_day_events',
+        userId: params.actorUserId, action: isDeparture ? 'RECORD_GROUP_DEPARTURE_TIME' : 'RECORD_GROUP_CALL_TIME', tableName: 'operational_day_events',
         recordId: ids.get(row.groupId)!, newValues: JSON.stringify(row),
       })));
       return { savedCount: rows.length, existingCount: 0 };
     });
   } catch (error: any) {
     if (error?.code === 'ER_DUP_ENTRY' || error?.errno === 1062 || error?.cause?.code === 'ER_DUP_ENTRY') {
-      throw new TRPCError({ code: 'CONFLICT', message: 'حُفظ وقت إحدى المجموعات أثناء عملك. حدّث الصفحة ثم احفظ المجموعات المتبقية' });
+      throw new TRPCError({ code: 'CONFLICT', message: isDeparture
+        ? 'حُفظ وقت خروج إحدى المجموعات أثناء عملك. حدّث الصفحة ثم احفظ المجموعات المتبقية'
+        : 'حُفظ وقت إحدى المجموعات أثناء عملك. حدّث الصفحة ثم احفظ المجموعات المتبقية' });
+    }
+    throw error;
+  }
+}
+
+export async function recordTolanClosingTime(params: {
+  workDate: string; costCenterId: number; type: TolanClosingTimeType; time: string;
+  actorUserId: number; actorRole: string;
+}) {
+  if (params.actorRole !== 'supervisor_tolan' && params.actorRole !== 'super_admin') {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'أوقات إغلاق الألعاب والبوابة يسجلها موظف تولان فقط' });
+  }
+  if (params.type !== 'rides_closed' && params.type !== 'main_gate_closed') {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'نوع وقت الإغلاق غير صحيح' });
+  }
+  const workDate = validateGroupCallDate(params.workDate);
+  if (workDate < OPERATIONAL_DAY_CONTROL_START_DATE || workDate > getCurrentWorkDate()) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'لا يمكن الحفظ خارج نطاق الأيام التشغيلية المتاحة' });
+  }
+  const eventAt = resolveOperationalEventAt(workDate, params.time);
+  const db = await getDb();
+  if (!db) throw new Error('Database not available');
+  try {
+    return await db.transaction(async tx => {
+      await assertOperationalCostCenterAccess(params.actorUserId, params.actorRole, params.costCenterId, undefined, tx);
+      // Serialize the two center-level closing writes before checking the unique final key.
+      // Lock an existing row rather than racing two compatible gap locks for a missing event.
+      const [center] = await tx.select({ id: costCenters.id, code: costCenters.code, name: costCenters.name })
+        .from(costCenters).where(eq(costCenters.id, params.costCenterId)).limit(1).for('update');
+      if (!center) throw new TRPCError({ code: 'BAD_REQUEST', message: 'مركز التكلفة المحدد غير موجود' });
+      if (!isGroupCallCenterAllowed('supervisor_tolan', center)) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'إغلاق الألعاب والبوابة متاح لمركز تولان فقط' });
+      }
+      const [existing] = await tx.select({ id: operationalDayEvents.id }).from(operationalDayEvents).where(and(
+        eq(operationalDayEvents.workDate, workDate),
+        eq(operationalDayEvents.costCenterId, params.costCenterId),
+        eq(operationalDayEvents.eventKey, params.type),
+      )).for('update');
+      if (existing) {
+        throw new TRPCError({ code: 'CONFLICT', message: 'تم تثبيت هذا السجل مسبقاً ولا يمكن تعديله أو تسجيله مرة أخرى' });
+      }
+      const row = { workDate, costCenterId: params.costCenterId, eventType: params.type, eventKey: params.type,
+        actorUserId: params.actorUserId, eventAt, groupId: null, workerId: null, note: null };
+      const insertResult = await tx.insert(operationalDayEvents).values(row);
+      const id = Number((insertResult as any)[0]?.insertId ?? (insertResult as any).insertId);
+      if (!Number.isSafeInteger(id) || id <= 0) throw new Error('تعذر تأكيد حفظ وقت الإغلاق');
+      await tx.insert(auditLog).values({ userId: params.actorUserId,
+        action: params.type === 'rides_closed' ? 'RECORD_RIDES_CLOSING_TIME' : 'RECORD_MAIN_GATE_CLOSING_TIME',
+        tableName: 'operational_day_events', recordId: id, newValues: JSON.stringify(row) });
+      return { id, workDate, costCenterId: params.costCenterId, type: params.type, eventAt,
+        groupId: null, workerId: null, note: null };
+    });
+  } catch (error: any) {
+    if (error?.code === 'ER_DUP_ENTRY' || error?.errno === 1062 || error?.cause?.code === 'ER_DUP_ENTRY') {
+      throw new TRPCError({ code: 'CONFLICT', message: 'تم تثبيت هذا السجل مسبقاً ولا يمكن تعديله أو تسجيله مرة أخرى' });
     }
     throw error;
   }
@@ -955,10 +1064,10 @@ function resolveOperationalEventAt(workDateInput: string, time: string) {
   return `${calendarDate} ${time}:00`;
 }
 
-function getFinalRecordKey(type: FinalOperationalRecordType, groupId?: number | null, workerId?: number | null) {
-  if (type === 'group_called') {
+function getFinalRecordKey(type: FinalOperationalRecordType | 'group_departure_agreed', groupId?: number | null, workerId?: number | null) {
+  if (type === 'group_called' || type === 'group_departure_agreed') {
     if (!groupId) throw new Error('المجموعة مطلوبة لتسجيل وقت الاستدعاء');
-    return `group_called:${groupId}`;
+    return `${type}:${groupId}`;
   }
   if (type === 'emergency_called') {
     if (!workerId) throw new Error('العامل مطلوب لتسجيل الاستدعاء الطارئ');
@@ -967,7 +1076,7 @@ function getFinalRecordKey(type: FinalOperationalRecordType, groupId?: number | 
   return type;
 }
 
-function assertRecordRole(role: string, type: FinalOperationalRecordType) {
+function assertRecordRole(role: string, type: FinalOperationalRecordType | 'group_departure_agreed') {
   if (!OPERATIONAL_RECORD_ROLES.has(role)) {
     throw new Error('ليس لديك صلاحية تسجيل بيانات اليوم التشغيلي');
   }

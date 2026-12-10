@@ -615,7 +615,7 @@ export const operationalDayEvents = mysqlTable("operational_day_events", {
 	workDate: date("work_date", { mode: 'string' }).notNull(),
 	// نطاق الحدث هو نفس مركز التكلفة الذي يملك إغلاق اليوم.
 	costCenterId: int("cost_center_id").references(() => costCenters.id, { onDelete: "restrict", onUpdate: "cascade" } ),
-	eventType: mysqlEnum("event_type", ['closed','reopened','assignment_changed','group_called','emergency_called','games_closed','restaurants_closed']).notNull(),
+	eventType: mysqlEnum("event_type", ['closed','reopened','assignment_changed','group_called','emergency_called','games_closed','restaurants_closed','rides_closed','main_gate_closed','group_departure_agreed']).notNull(),
 	// مفتاح ثابت للسجلات التشغيلية النهائية؛ يبقى NULL لأحداث الإغلاق/إعادة الفتح التاريخية.
 	eventKey: varchar("event_key", { length: 100 }),
 	revision: int().default(0).notNull(),

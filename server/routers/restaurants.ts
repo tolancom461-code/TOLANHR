@@ -24,6 +24,15 @@ const callDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
   const date = new Date(`${value}T12:00:00Z`);
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }, 'اختر يوماً تشغيلياً صحيحاً');
+const groupOperationalTimesInput = z.object({
+  workDate: callDate,
+  costCenterId: z.number().int().positive(),
+  groupIds: z.array(z.number().int().positive()).min(1).max(500)
+    .refine(ids => new Set(ids).size === ids.length, 'قائمة المجموعات تحتوي تكراراً'),
+  time: callTime,
+  exceptions: z.array(z.object({ groupId: z.number().int().positive(), time: callTime }).strict()).max(500).default([])
+    .refine(items => new Set(items.map(item => item.groupId)).size === items.length, 'قائمة الاستثناءات تحتوي تكراراً'),
+}).strict().refine(input => input.exceptions.every(item => input.groupIds.includes(item.groupId)), 'الاستثناء خارج المجموعات المطلوب حفظها');
 
   // Role Management
   // NOTE: roles and permissions routers have been removed.
@@ -38,17 +47,24 @@ export const restaurantsRouter = router({
       })),
 
     recordGroupCalls: protectedProcedure
-      .input(z.object({
-        workDate: callDate,
-        costCenterId: z.number().int().positive(),
-        groupIds: z.array(z.number().int().positive()).min(1).max(500)
-          .refine(ids => new Set(ids).size === ids.length, 'قائمة المجموعات تحتوي تكراراً'),
-        time: callTime,
-        exceptions: z.array(z.object({ groupId: z.number().int().positive(), time: callTime }).strict()).max(500).default([])
-          .refine(items => new Set(items.map(item => item.groupId)).size === items.length, 'قائمة الاستثناءات تحتوي تكراراً'),
-      }).strict().refine(input => input.exceptions.every(item => input.groupIds.includes(item.groupId)), 'الاستثناء خارج المجموعات المطلوب حفظها'))
+      .input(groupOperationalTimesInput)
       .use(requireRole('supervisor_tolan', 'supervisor_malqa', 'restaurant_operations'))
       .mutation(({ input, ctx }) => db.recordGroupCalls({
+        ...input, actorUserId: ctx.user.id, actorRole: String(ctx.user.role),
+      })),
+
+    recordGroupDepartures: protectedProcedure
+      .input(groupOperationalTimesInput)
+      .use(requireRole('supervisor_tolan', 'supervisor_malqa', 'restaurant_operations'))
+      .mutation(({ input, ctx }) => db.recordGroupDepartures({
+        ...input, actorUserId: ctx.user.id, actorRole: String(ctx.user.role),
+      })),
+
+    recordTolanClosingTime: protectedProcedure
+      .input(z.object({ workDate: callDate, costCenterId: z.number().int().positive(),
+        type: z.enum(['rides_closed', 'main_gate_closed']), time: callTime }).strict())
+      .use(requireRole('supervisor_tolan'))
+      .mutation(({ input, ctx }) => db.recordTolanClosingTime({
         ...input, actorUserId: ctx.user.id, actorRole: String(ctx.user.role),
       })),
 
