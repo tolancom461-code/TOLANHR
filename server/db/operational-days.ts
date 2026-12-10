@@ -12,6 +12,7 @@ import {
 } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { getAdministrativeWorkDate } from '../attendance-logic';
+import { isGroupCallCenterAllowed } from '../../shared/groupCallCenterScope';
 import {
   attendanceEvents,
   auditLog,
@@ -782,11 +783,18 @@ function groupCallTime(eventAt: string | null): string | null {
   return eventAt?.match(/(?:T|\s)(\d{2}:\d{2})/)?.[1] ?? null;
 }
 
+function assertGroupCallCenter(role: string, center: { code?: string | null; name: string }) {
+  if (!isGroupCallCenterAllowed(role, center)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'أوقات الاستدعاء متاحة لمركز موظف التشغيل فقط' });
+  }
+}
+
 /** The same assigned active groups are used for display and for bulk-write authorization. */
 async function getScopedCallGroups(costCenterId: number, actorUserId: number, actorRole: string, database: any, lock = false) {
   await assertOperationalCostCenterAccess(actorUserId, actorRole, costCenterId, undefined, database);
   const center = await getCostCenter(costCenterId, database);
   if (!center) throw new TRPCError({ code: 'BAD_REQUEST', message: 'مركز التكلفة المحدد غير موجود' });
+  assertGroupCallCenter(actorRole, center);
   const allowedIds = await getAllowedOperationalGroupIds(actorUserId, actorRole, costCenterId, database);
   if (allowedIds && allowedIds.length === 0) return [] as Array<{ id: number; name: string }>;
   const query = database.select({ id: groups.id, name: groups.name }).from(groups).where(and(
@@ -821,7 +829,20 @@ export async function getGroupCallTimeManagement(params: {
     return { id: group.id, name: group.name, callTime: groupCallTime(record?.eventAt ?? null),
       eventAt: record?.eventAt ?? null, actorName: record?.actorName ?? null };
   });
-  return { groups: result, canSave: OPERATIONAL_RECORD_ROLES.has(params.actorRole)
+  const closingRows = await db.select({
+    eventType: operationalDayEvents.eventType,
+    eventAt: operationalDayEvents.eventAt,
+    actorName: users.fullName,
+  }).from(operationalDayEvents).leftJoin(users, eq(operationalDayEvents.actorUserId, users.id)).where(and(
+    eq(operationalDayEvents.workDate, workDate),
+    eq(operationalDayEvents.costCenterId, params.costCenterId),
+    inArray(operationalDayEvents.eventType, ['games_closed', 'restaurants_closed']),
+  ));
+  const closingRecords = closingRows.flatMap(record =>
+    (record.eventType === 'games_closed' || record.eventType === 'restaurants_closed') && record.eventAt
+      ? [{ eventType: record.eventType, eventAt: record.eventAt, actorName: record.actorName }]
+      : []);
+  return { groups: result, closingRecords, canSave: OPERATIONAL_RECORD_ROLES.has(params.actorRole)
     && workDate >= OPERATIONAL_DAY_CONTROL_START_DATE && workDate <= getCurrentWorkDate()
     && result.some(group => !group.eventAt) };
 }
@@ -906,6 +927,9 @@ export async function getGroupCallHistory(params: {
   const endDate = validateGroupCallDate(params.endDate);
   if (startDate > endDate) throw new TRPCError({ code: 'BAD_REQUEST', message: 'تاريخ البداية يجب أن يسبق تاريخ النهاية' });
   await assertOperationalCostCenterAccess(params.actorUserId, params.actorRole, params.costCenterId);
+  const center = await getCostCenter(params.costCenterId);
+  if (!center) throw new TRPCError({ code: 'BAD_REQUEST', message: 'مركز التكلفة المحدد غير موجود' });
+  assertGroupCallCenter(params.actorRole, center);
   return getOperationalRecordsReport({ ...params, startDate, endDate, type: 'group_called' });
 }
 
@@ -1056,6 +1080,12 @@ export async function createFinalOperationalRecord(params: {
   const currentWorkDate = getCurrentWorkDate();
   assertRecordRole(params.actorRole, params.type);
   await assertOperationalCostCenterAccess(params.actorUserId, params.actorRole, params.costCenterId, undefined, db);
+
+  if (params.type === 'group_called') {
+    const center = await getCostCenter(params.costCenterId, db);
+    if (!center) throw new TRPCError({ code: 'BAD_REQUEST', message: 'مركز التكلفة المحدد غير موجود' });
+    assertGroupCallCenter(params.actorRole, center);
+  }
 
   if (params.type === 'games_closed' || params.type === 'restaurants_closed') {
     const center = await getCostCenter(params.costCenterId);

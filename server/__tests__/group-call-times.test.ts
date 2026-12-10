@@ -68,7 +68,7 @@ vi.mock('../db', () => ({ getGroupCallTimeManagement: fixture.management, record
 vi.mock('../notifications', () => ({ sendNotification: vi.fn() }));
 
 import { auditLog, groups, operationalDayEvents } from '../../drizzle/schema';
-import { getGroupCallTimeManagement, getGroupCallHistory, recordGroupCalls } from '../db/operational-days';
+import { createFinalOperationalRecord, getGroupCallTimeManagement, getGroupCallHistory, recordGroupCalls } from '../db/operational-days';
 import { restaurantsRouter } from '../routers/restaurants';
 import { router } from '../_core/trpc';
 
@@ -77,10 +77,10 @@ const actor = { actorUserId: 7, actorRole: 'supervisor_tolan' };
 const groupRows = [{ id: 11, name: 'الزراعة' }, { id: 12, name: 'النظافة' }];
 const input = { ...actor, workDate: date, costCenterId: 1, groupIds: [11, 12], time: '16:00', exceptions: [{ groupId: 12, time: '17:30' }] };
 
-function scopedRows(existing: any[] = [], restricted = false) {
+function scopedRows(existing: any[] = [], restricted = false, center = { id: 1, code: 'CC01', name: 'تولان' }) {
   fixture.state.queue.push(
     [{ id: 1, allGroups: restricted ? 0 : 1 }],
-    [{ id: 1, code: 'CC01', name: 'تولان' }],
+    [center],
     [{ allGroups: restricted ? 0 : 1 }],
     ...(restricted ? [[{ groupId: 11 }]] : []),
     restricted ? [groupRows[0]] : groupRows,
@@ -100,7 +100,7 @@ beforeEach(() => {
   fixture.state.duplicateInsert = false;
   fixture.state.eventTable = operationalDayEvents;
   fixture.state.auditTable = auditLog;
-  fixture.management.mockResolvedValue({ groups: [], canSave: true });
+  fixture.management.mockResolvedValue({ groups: [], closingRecords: [], canSave: true });
   fixture.record.mockResolvedValue({ savedCount: 2, existingCount: 0 });
   fixture.history.mockResolvedValue([]);
 });
@@ -109,10 +109,39 @@ describe('group call time management data', () => {
   it('shows the saved final time beside its group and preserves unsaved groups', async () => {
     scopedRows([{ groupId: 11, eventAt: '2026-12-10 01:09:00', actorName: 'مشرف تولان' }]);
     const result = await getGroupCallTimeManagement({ ...actor, workDate: date, costCenterId: 1 });
-    expect(result).toEqual({ canSave: true, groups: [
+    expect(result).toEqual({ canSave: true, closingRecords: [], groups: [
       { ...groupRows[0], callTime: '01:09', eventAt: '2026-12-10 01:09:00', actorName: 'مشرف تولان' },
       { ...groupRows[1], callTime: null, eventAt: null, actorName: null },
     ] });
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it('reads final closing times only for the selected center and operational date without changing group data', async () => {
+    scopedRows();
+    const closingRecord = { eventType: 'games_closed', eventAt: '2026-12-10 01:30:00', actorName: 'مشرف تولان' };
+    fixture.state.queue.push([closingRecord]);
+    const result = await getGroupCallTimeManagement({ ...actor, workDate: date, costCenterId: 1 });
+    expect(result.closingRecords).toEqual([closingRecord]);
+    expect(result.groups).toHaveLength(2);
+    expect(result.canSave).toBe(true);
+    const predicate = new MySqlDialect().sqlToQuery(fixture.state.queries.at(-1)!.where as never);
+    expect(predicate.sql).toContain('`operational_day_events`.`work_date` = ?');
+    expect(predicate.sql).toContain('`operational_day_events`.`cost_center_id` = ?');
+    expect(predicate.sql).toContain('`operational_day_events`.`event_type` in (?, ?)');
+    expect(predicate.params).toEqual([date, 1, 'games_closed', 'restaurants_closed']);
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it('shows a center closing record even when no groups are available to the employee', async () => {
+    const closingRecord = { eventType: 'restaurants_closed', eventAt: '2026-12-10 02:00:00', actorName: 'مشرف الملقا' };
+    fixture.state.queue.push(
+      [{ id: 1, allGroups: 1 }], [{ id: 2, code: 'CC06', name: 'الملقا' }], [{ allGroups: 1 }], [], [closingRecord],
+    );
+    const result = await getGroupCallTimeManagement({ ...actor, actorRole: 'supervisor_malqa', workDate: date, costCenterId: 2 });
+    expect(result).toEqual({ groups: [], closingRecords: [closingRecord], canSave: false });
+    expect(fixture.state.queries.filter(query => query.table === operationalDayEvents)).toHaveLength(1);
+    const predicate = new MySqlDialect().sqlToQuery(fixture.state.queries.at(-1)!.where as never);
+    expect(predicate.params).toEqual([date, 2, 'games_closed', 'restaurants_closed']);
     expect(fixture.state.writes).toEqual([]);
   });
 
@@ -220,7 +249,7 @@ describe('atomic final group call time saves', () => {
 describe('scoped daily group-call history', () => {
   it('reads only group-called records within the requested work-date range and center', async () => {
     fixture.state.queue.push(
-      [{ id: 1, allGroups: 1 }], [{ costCenterId: 1 }], [{ allGroups: 1 }],
+      [{ id: 1, allGroups: 1 }], [{ id: 1, code: 'CC01', name: 'تولان' }], [{ costCenterId: 1 }], [{ allGroups: 1 }],
       [{ id: 1, workDate: date, groupId: 11, eventType: 'group_called', eventAt: `${date} 16:00:00` }],
     );
     const result = await getGroupCallHistory({ ...actor, startDate: date, endDate: date, costCenterId: 1 });
@@ -230,6 +259,117 @@ describe('scoped daily group-call history', () => {
     expect(predicate.sql).toContain('`operational_day_events`.`work_date` <= ?');
     expect(predicate.params).toEqual([date, date, 'group_called', 1]);
     expect(fixture.state.writes).toEqual([]);
+  });
+});
+
+const roleCenters = [
+  { role: 'supervisor_tolan', own: { id: 1, code: 'CC01', name: 'تولان' }, other: { id: 2, code: 'CC06', name: 'الملقا' } },
+  { role: 'supervisor_malqa', own: { id: 2, code: 'CC06', name: 'الملقا' }, other: { id: 1, code: 'CC01', name: 'تولان' } },
+];
+
+describe('existing final closing-time behavior', () => {
+  it.each(roleCenters)('saves $role closing time after midnight on the original operational day', async ({ role, own }) => {
+    const type = role === 'supervisor_tolan' ? 'games_closed' : 'restaurants_closed';
+    fixture.state.queue.push([{ id: 1, allGroups: 1 }], [own], []);
+    const result = await createFinalOperationalRecord({
+      ...actor, actorRole: role, workDate: date, costCenterId: own.id, type, time: '01:30',
+    });
+    expect(result).toMatchObject({ workDate: date, costCenterId: own.id, type, eventAt: '2026-12-10 01:30:00' });
+    expect(fixture.state.events).toHaveLength(1);
+    expect(fixture.state.events[0]).toMatchObject({ workDate: date, costCenterId: own.id, eventType: type,
+      eventKey: type, groupId: null, eventAt: '2026-12-10 01:30:00', actorUserId: actor.actorUserId });
+    expect(fixture.state.writes).toEqual([operationalDayEvents]);
+  });
+
+  it.each(roleCenters)('never replaces an already saved $role closing time', async ({ role, own }) => {
+    const type = role === 'supervisor_tolan' ? 'games_closed' : 'restaurants_closed';
+    const existing = { id: 90, workDate: date, costCenterId: own.id, eventKey: type, eventType: type, eventAt: '2026-12-10 01:00:00' };
+    fixture.state.events.push(existing);
+    fixture.state.queue.push([{ id: 1, allGroups: 1 }], [own], [{ id: existing.id }]);
+    await expect(createFinalOperationalRecord({
+      ...actor, actorRole: role, workDate: date, costCenterId: own.id, type, time: '01:30',
+    })).rejects.toThrow('تم تثبيت هذا السجل مسبقاً');
+    expect(fixture.state.events).toEqual([existing]);
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it.each(roleCenters)('denies $role saving the opposite type of closing record', async ({ role, own }) => {
+    const type = role === 'supervisor_tolan' ? 'restaurants_closed' : 'games_closed';
+    await expect(createFinalOperationalRecord({
+      ...actor, actorRole: role, workDate: date, costCenterId: own.id, type, time: '01:30',
+    })).rejects.toThrow('فقط');
+    expect(fixture.state.queries).toEqual([]);
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it.each(roleCenters)('denies $role writing its closing type into the opposite center even if assigned to both', async ({ role, other }) => {
+    const type = role === 'supervisor_tolan' ? 'games_closed' : 'restaurants_closed';
+    fixture.state.queue.push([{ id: 1, allGroups: 1 }], [other]);
+    await expect(createFinalOperationalRecord({
+      ...actor, actorRole: role, workDate: date, costCenterId: other.id, type, time: '01:30',
+    })).rejects.toThrow('متاح لمركز');
+    expect(fixture.state.writes).toEqual([]);
+  });
+});
+
+describe('group-call center restriction supplements assigned centers', () => {
+  it.each(roleCenters)('denies $role management reads for the other center even with assigned-center access', async ({ role, other }) => {
+    fixture.state.queue.push([{ id: 1, allGroups: 1 }], [other]);
+    await expect(getGroupCallTimeManagement({ ...actor, actorRole: role, workDate: date, costCenterId: other.id }))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fixture.state.queries).toHaveLength(2);
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it.each(roleCenters)('denies $role history reads for the other center before reading any archived calls', async ({ role, other }) => {
+    fixture.state.queue.push([{ id: 1, allGroups: 1 }], [other]);
+    await expect(getGroupCallHistory({ ...actor, actorRole: role, startDate: date, endDate: date, costCenterId: other.id }))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fixture.state.queries).toHaveLength(2);
+    expect(fixture.state.queries.some(query => query.table === operationalDayEvents)).toBe(false);
+  });
+
+  it.each(roleCenters)('rolls back a $role bulk request to the other center despite assigned-center access', async ({ role, other }) => {
+    fixture.state.queue.push([{ id: 1, allGroups: 1 }], [other]);
+    await expect(recordGroupCalls({ ...input, actorRole: role, costCenterId: other.id }))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fixture.state.transactions).toEqual(['begin', 'rollback']);
+    expect(fixture.state.events).toEqual([]);
+    expect(fixture.state.audit).toEqual([]);
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it.each(roleCenters)('blocks the existing individual-call write for $role to the other center', async ({ role, other }) => {
+    fixture.state.queue.push([{ id: 1, allGroups: 1 }], [other]);
+    await expect(createFinalOperationalRecord({
+      workDate: date, costCenterId: other.id, type: 'group_called', groupId: 11, time: '16:00',
+      actorUserId: 7, actorRole: role,
+    })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it.each(roleCenters)('continues to save and read $role own assigned center', async ({ role, own }) => {
+    scopedRows([], false, own);
+    const result = await getGroupCallTimeManagement({ ...actor, actorRole: role, workDate: date, costCenterId: own.id });
+    expect(result.groups).toHaveLength(2);
+    expect(result.canSave).toBe(true);
+    scopedRows([], false, own);
+    await expect(recordGroupCalls({ ...input, actorRole: role, costCenterId: own.id })).resolves.toMatchObject({ savedCount: 2 });
+    expect(fixture.state.events.every(row => row.costCenterId === own.id)).toBe(true);
+  });
+
+  it.each(['admin_affairs', 'super_admin'])('keeps %s management reads available for either center', async role => {
+    fixture.state.queue.push([{ id: 2, code: 'CC06', name: 'الملقا' }], groupRows, []);
+    const result = await getGroupCallTimeManagement({ ...actor, actorRole: role, workDate: date, costCenterId: 2 });
+    expect(result.groups).toHaveLength(2);
+    expect(result.canSave).toBe(role === 'super_admin');
+  });
+
+  it('keeps the generic operations role within its existing assignment scope without binding it to one center type', async () => {
+    scopedRows([], false, { id: 2, code: 'CC06', name: 'الملقا' });
+    await expect(recordGroupCalls({ ...input, actorRole: 'restaurant_operations', costCenterId: 2 }))
+      .resolves.toMatchObject({ savedCount: 2 });
+    expect(fixture.state.events.every(row => row.costCenterId === 2)).toBe(true);
   });
 });
 
