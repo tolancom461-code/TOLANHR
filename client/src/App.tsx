@@ -401,15 +401,19 @@ function AppWithLayout() {
   const { user, loading: authLoading, isAuthenticated } = useAuth();
   const singlePagePath = user?.role === 'operations_cost_accountant' ? '/operations/cost-report'
     : user?.role === 'live_attendance_viewer' ? '/attendance/live-report' : null;
+  const isOperationsStaff = ['supervisor_tolan', 'supervisor_malqa', 'restaurant_operations'].includes(String(user?.role || ''));
+  const entryPagePath = isOperationsStaff && ['/', '/home', '/local-login', '/dashboard'].includes(location)
+    ? '/operations/call-times' : null;
+  const redirectPath = singlePagePath || entryPagePath;
 
   useEffect(() => {
-    if (!authLoading && isAuthenticated && singlePagePath && location !== singlePagePath) {
-      setLocation(singlePagePath);
+    if (!authLoading && isAuthenticated && redirectPath && location !== redirectPath) {
+      setLocation(redirectPath);
     }
-  }, [authLoading, isAuthenticated, singlePagePath, location, setLocation]);
+  }, [authLoading, isAuthenticated, redirectPath, location, setLocation]);
 
-  // انتظر معرفة الدور قبل تركيب الصفحات، ثم اعرض الصفحة الوحيدة المسموحة للدور المقيّد.
-  if (authLoading || (isAuthenticated && singlePagePath && location !== singlePagePath)) {
+  // انتظر معرفة الدور وأكمل توجيهه قبل تركيب صفحة المدخل.
+  if (authLoading || (isAuthenticated && redirectPath && location !== redirectPath)) {
     return null;
   }
 

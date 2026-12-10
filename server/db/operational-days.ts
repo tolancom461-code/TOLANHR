@@ -922,7 +922,9 @@ export async function recordGroupCalls(params: {
 export async function getGroupCallHistory(params: {
   startDate: string; endDate: string; costCenterId: number; actorUserId: number; actorRole: string;
 }) {
-  assertGroupCallReadRole(params.actorRole);
+  if (params.actorRole !== 'admin_affairs' && params.actorRole !== 'super_admin') {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'أرشيف أوقات الاستدعاء متاح للإداريين فقط' });
+  }
   const startDate = validateGroupCallDate(params.startDate);
   const endDate = validateGroupCallDate(params.endDate);
   if (startDate > endDate) throw new TRPCError({ code: 'BAD_REQUEST', message: 'تاريخ البداية يجب أن يسبق تاريخ النهاية' });

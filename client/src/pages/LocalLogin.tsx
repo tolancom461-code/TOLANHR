@@ -18,7 +18,8 @@ export default function LocalLogin() {
     onSuccess: (data) => {
       toast.success("تم تسجيل الدخول بنجاح");
       // Reload to update auth state
-      window.location.href = data.user.role === 'live_attendance_viewer' ? '/attendance/live-report' : '/';
+      window.location.href = data.user.role === 'live_attendance_viewer' ? '/attendance/live-report'
+        : ['supervisor_tolan', 'supervisor_malqa', 'restaurant_operations'].includes(data.user.role) ? '/operations/call-times' : '/';
     },
     onError: (error) => {
       toast.error(error.message || "فشل تسجيل الدخول");

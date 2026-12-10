@@ -55,7 +55,7 @@ export const restaurantsRouter = router({
     groupCallHistory: protectedProcedure
       .input(z.object({ startDate: callDate, endDate: callDate, costCenterId: z.number().int().positive() }).strict()
         .refine(input => input.startDate <= input.endDate, 'تاريخ البداية يجب أن يسبق تاريخ النهاية'))
-      .use(requireRole('admin_affairs', 'supervisor_tolan', 'supervisor_malqa', 'restaurant_operations'))
+      .use(requireRole('admin_affairs'))
       .query(({ input, ctx }) => db.getGroupCallHistory({
         ...input, actorUserId: ctx.user.id, actorRole: String(ctx.user.role),
       })),

@@ -247,17 +247,25 @@ describe('atomic final group call time saves', () => {
 });
 
 describe('scoped daily group-call history', () => {
-  it('reads only group-called records within the requested work-date range and center', async () => {
+  it.each(['admin_affairs', 'super_admin'])('allows %s to read only group-called records within the requested work-date range and center', async role => {
     fixture.state.queue.push(
-      [{ id: 1, allGroups: 1 }], [{ id: 1, code: 'CC01', name: 'تولان' }], [{ costCenterId: 1 }], [{ allGroups: 1 }],
+      [{ id: 1, code: 'CC01', name: 'تولان' }],
       [{ id: 1, workDate: date, groupId: 11, eventType: 'group_called', eventAt: `${date} 16:00:00` }],
     );
-    const result = await getGroupCallHistory({ ...actor, startDate: date, endDate: date, costCenterId: 1 });
+    const result = await getGroupCallHistory({ ...actor, actorRole: role, startDate: date, endDate: date, costCenterId: 1 });
     expect(result).toHaveLength(1);
     const predicate = new MySqlDialect().sqlToQuery(fixture.state.queries.at(-1)!.where as never);
     expect(predicate.sql).toContain('`operational_day_events`.`work_date` >= ?');
     expect(predicate.sql).toContain('`operational_day_events`.`work_date` <= ?');
     expect(predicate.params).toEqual([date, date, 'group_called', 1]);
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it.each(['supervisor_tolan', 'supervisor_malqa', 'restaurant_operations'])('denies %s archive reads before querying storage even for an assigned center', async role => {
+    fixture.state.queue.push([{ id: 1, allGroups: 1 }], [{ id: 1, code: 'CC01', name: 'تولان' }]);
+    await expect(getGroupCallHistory({ ...actor, actorRole: role, startDate: date, endDate: date, costCenterId: 1 }))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fixture.state.queries).toEqual([]);
     expect(fixture.state.writes).toEqual([]);
   });
 });
@@ -325,7 +333,7 @@ describe('group-call center restriction supplements assigned centers', () => {
     fixture.state.queue.push([{ id: 1, allGroups: 1 }], [other]);
     await expect(getGroupCallHistory({ ...actor, actorRole: role, startDate: date, endDate: date, costCenterId: other.id }))
       .rejects.toMatchObject({ code: 'FORBIDDEN' });
-    expect(fixture.state.queries).toHaveLength(2);
+    expect(fixture.state.queries).toHaveLength(0);
     expect(fixture.state.queries.some(query => query.table === operationalDayEvents)).toBe(false);
   });
 
@@ -389,11 +397,18 @@ describe('group-call management API', () => {
     expect(fixture.record).not.toHaveBeenCalled();
   });
 
-  it('allows admin affairs to read management and history without granting save access', async () => {
-    await api('admin_affairs').groupCallTimeManagement({ workDate: date, costCenterId: 1 });
-    await api('admin_affairs').groupCallHistory({ startDate: date, endDate: date, costCenterId: 1 });
-    expect(fixture.management).toHaveBeenCalledWith({ workDate: date, costCenterId: 1, actorUserId: 7, actorRole: 'admin_affairs' });
-    expect(fixture.history).toHaveBeenCalledWith({ startDate: date, endDate: date, costCenterId: 1, actorUserId: 7, actorRole: 'admin_affairs' });
+  it.each(['admin_affairs', 'super_admin'])('allows %s to read management and history', async role => {
+    await api(role).groupCallTimeManagement({ workDate: date, costCenterId: 1 });
+    await api(role).groupCallHistory({ startDate: date, endDate: date, costCenterId: 1 });
+    expect(fixture.management).toHaveBeenCalledWith({ workDate: date, costCenterId: 1, actorUserId: 7, actorRole: role });
+    expect(fixture.history).toHaveBeenCalledWith({ startDate: date, endDate: date, costCenterId: 1, actorUserId: 7, actorRole: role });
+  });
+
+  it.each([null, 'supervisor_tolan', 'supervisor_malqa', 'restaurant_operations', 'accountant', 'guard', 'live_attendance_viewer'])('denies %s archive access before calling storage', async role => {
+    await expect(api(role).groupCallHistory({ startDate: date, endDate: date, costCenterId: 1 }))
+      .rejects.toMatchObject({ code: role ? 'FORBIDDEN' : 'UNAUTHORIZED' });
+    expect(fixture.history).not.toHaveBeenCalled();
+    expect(fixture.state.queries).toEqual([]);
   });
 
   it.each([

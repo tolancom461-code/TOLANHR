@@ -49,7 +49,8 @@ export default function LandingPage() {
       setShowLoginDialog(false);
       
       setTimeout(() => {
-        window.location.href = login.user.role === 'live_attendance_viewer' ? '/attendance/live-report' : '/dashboard';
+        window.location.href = login.user.role === 'live_attendance_viewer' ? '/attendance/live-report'
+          : ['supervisor_tolan', 'supervisor_malqa', 'restaurant_operations'].includes(login.user.role) ? '/operations/call-times' : '/dashboard';
       }, 500);
     } catch (error: any) {
       toast.error(error.message || t.login.loginError);
