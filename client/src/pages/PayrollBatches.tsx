@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { EmptyGroupsMessage } from '@/components/EmptyGroupsMessage';
+import { GroupCallTimeField } from '@/components/GroupCallTimeField';
 
 const STATUS_LABELS: Record<string, { label: string; color: string }> = {
   draft: { label: 'مسودة', color: 'bg-gray-100 text-gray-800' },
@@ -108,6 +109,14 @@ export default function PayrollBatches() {
     { enabled: true }
   );
   const { data: costCenters } = trpc.costCenters.list.useQuery();
+  const callPeriodReady = !!periodStart && !!periodEnd && periodStart <= periodEnd;
+  const groupCalls = trpc.restaurants.operationalRecordsReport.useQuery({
+    startDate: periodStart,
+    endDate: periodEnd,
+    costCenterId,
+    groupId: selectedGroup !== 'all' ? Number(selectedGroup) : undefined,
+    type: 'group_called',
+  }, { enabled: showCreateDialog && canCreateBatch && callPeriodReady, refetchOnWindowFocus: true });
   const { data: paginatedBatches, refetch } = trpc.payroll.listBatches.useQuery({
     page: currentPage,
     limit: pageSize,
@@ -602,6 +611,18 @@ export default function PayrollBatches() {
                 </SelectContent>
               </Select>
             </div>
+            {canCreateBatch && groups && groups.length > 0 && (
+              <div className="max-h-64 space-y-3 overflow-y-auto border-t pt-3">
+                {groups.filter(group => selectedGroup === 'all' || group.id === Number(selectedGroup)).map(group => (
+                  <div key={group.id} className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-medium">{group.name}</span>
+                    <GroupCallTimeField groupId={group.id} groupName={group.name}
+                      calls={groupCalls.data || []} startDate={periodStart} endDate={periodEnd}
+                      ready={callPeriodReady} loading={groupCalls.isFetching} failed={groupCalls.isError} />
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setShowCreateDialog(false)}>

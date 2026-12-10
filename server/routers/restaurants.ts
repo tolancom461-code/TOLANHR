@@ -19,11 +19,47 @@ import ExcelJS from "exceljs";
 import path from "path";
 import { fileURLToPath } from "url";
 
+const callTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const callDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
+  const date = new Date(`${value}T12:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}, 'اختر يوماً تشغيلياً صحيحاً');
+
   // Role Management
   // NOTE: roles and permissions routers have been removed.
   // All users are now treated as Admin with full access.
   // Restaurants Management (ميزة التشغيل وتكاليف المطاعم)
 export const restaurantsRouter = router({
+    groupCallTimeManagement: protectedProcedure
+      .input(z.object({ workDate: callDate, costCenterId: z.number().int().positive() }).strict())
+      .use(requireRole('admin_affairs', 'supervisor_tolan', 'supervisor_malqa', 'restaurant_operations'))
+      .query(({ input, ctx }) => db.getGroupCallTimeManagement({
+        ...input, actorUserId: ctx.user.id, actorRole: String(ctx.user.role),
+      })),
+
+    recordGroupCalls: protectedProcedure
+      .input(z.object({
+        workDate: callDate,
+        costCenterId: z.number().int().positive(),
+        groupIds: z.array(z.number().int().positive()).min(1).max(500)
+          .refine(ids => new Set(ids).size === ids.length, 'قائمة المجموعات تحتوي تكراراً'),
+        time: callTime,
+        exceptions: z.array(z.object({ groupId: z.number().int().positive(), time: callTime }).strict()).max(500).default([])
+          .refine(items => new Set(items.map(item => item.groupId)).size === items.length, 'قائمة الاستثناءات تحتوي تكراراً'),
+      }).strict().refine(input => input.exceptions.every(item => input.groupIds.includes(item.groupId)), 'الاستثناء خارج المجموعات المطلوب حفظها'))
+      .use(requireRole('supervisor_tolan', 'supervisor_malqa', 'restaurant_operations'))
+      .mutation(({ input, ctx }) => db.recordGroupCalls({
+        ...input, actorUserId: ctx.user.id, actorRole: String(ctx.user.role),
+      })),
+
+    groupCallHistory: protectedProcedure
+      .input(z.object({ startDate: callDate, endDate: callDate, costCenterId: z.number().int().positive() }).strict()
+        .refine(input => input.startDate <= input.endDate, 'تاريخ البداية يجب أن يسبق تاريخ النهاية'))
+      .use(requireRole('admin_affairs', 'supervisor_tolan', 'supervisor_malqa', 'restaurant_operations'))
+      .query(({ input, ctx }) => db.getGroupCallHistory({
+        ...input, actorUserId: ctx.user.id, actorRole: String(ctx.user.role),
+      })),
+
     currentWorkDate: protectedProcedure.query(async () => {
       return {
         workDate: db.getCurrentOperationalWorkDate(),

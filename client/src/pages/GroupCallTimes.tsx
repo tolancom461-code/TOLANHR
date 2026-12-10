@@ -1,0 +1,216 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Archive, Check, ChevronsUpDown, Clock, LockKeyhole, RefreshCw, Save, Users } from 'lucide-react';
+import { toast } from 'sonner';
+import { useAuth } from '@/_core/hooks/useAuth';
+import { trpc } from '@/lib/trpc';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Badge } from '@/components/ui/badge';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Command, CommandGroup, CommandItem, CommandList } from '@/components/ui/command';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { attendanceTimeInput } from '@shared/attendance-time';
+
+type CallGroup = { id: number; name: string; callTime: string | null; eventAt: string | null; actorName: string | null };
+const scopedRoles = new Set(['supervisor_tolan', 'supervisor_malqa', 'restaurant_operations']);
+const validTime = (value: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+function validDate(value: string) {
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T12:00:00Z`) : null;
+  return !!date && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+function timeLabel(value: string | null | undefined) {
+  if (!value || !validTime(value)) return 'غير مسجل';
+  const [hour, minute] = value.split(':').map(Number);
+  return `${hour % 12 || 12}:${String(minute).padStart(2, '0')} ${hour < 12 ? 'ص' : 'م'}`;
+}
+function daysBefore(value: string, days: number) {
+  const date = new Date(`${value}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() - days);
+  return date.toISOString().slice(0, 10);
+}
+
+export default function GroupCallTimes() {
+  const { user } = useAuth();
+  const utils = trpc.useUtils();
+  const isScoped = scopedRoles.has(String(user?.role || ''));
+  const [tab, setTab] = useState('manage');
+  const [workDate, setWorkDate] = useState('');
+  const [costCenterId, setCostCenterId] = useState('');
+  const [commonTime, setCommonTime] = useState('');
+  const [selectedGroupId, setSelectedGroupId] = useState('all');
+  const [groupPickerOpen, setGroupPickerOpen] = useState(false);
+  const [exceptions, setExceptions] = useState<Record<number, string>>({});
+  const [archiveStart, setArchiveStart] = useState('');
+  const [archiveEnd, setArchiveEnd] = useState('');
+  const operationalDay = trpc.restaurants.currentWorkDate.useQuery();
+  const centers = trpc.costCenters.list.useQuery();
+  const userCenters = trpc.users.getUserCostCenters.useQuery(
+    { userId: user?.id || 0 }, { enabled: isScoped && !!user?.id },
+  );
+  const visibleCenters = useMemo(() => {
+    if (!isScoped) return centers.data || [];
+    const assignedIds = new Set((userCenters.data || []).map(row => Number(row.costCenterId)));
+    return (centers.data || []).filter(center => assignedIds.has(Number(center.id)));
+  }, [isScoped, centers.data, userCenters.data]);
+  const scopeReady = !!user && !!centers.data && (!isScoped || !!userCenters.data);
+  const selectedCenterId = scopeReady && visibleCenters.some(center => String(center.id) === costCenterId) ? Number(costCenterId) : 0;
+  const today = operationalDay.data?.workDate || '';
+  const startLimit = operationalDay.data?.controlStartDate || '';
+  const dateAllowed = validDate(workDate) && !!today && workDate <= today && (!startLimit || workDate >= startLimit);
+  const contextReady = dateAllowed && selectedCenterId > 0;
+  const archiveDatesAllowed = validDate(archiveStart) && validDate(archiveEnd) && !!today &&
+    archiveStart <= archiveEnd && archiveEnd <= today && (!startLimit || archiveStart >= startLimit);
+
+  useEffect(() => {
+    if (!today) return;
+    setWorkDate(previous => previous || today);
+    setArchiveStart(previous => previous || (startLimit && daysBefore(today, 6) < startLimit ? startLimit : daysBefore(today, 6)));
+    setArchiveEnd(previous => previous || today);
+  }, [today, startLimit]);
+  useEffect(() => {
+    if (!scopeReady) return;
+    if (visibleCenters.some(center => String(center.id) === costCenterId)) return;
+    setCostCenterId(visibleCenters.length === 1 ? String(visibleCenters[0].id) : '');
+  }, [scopeReady, visibleCenters, costCenterId]);
+  useEffect(() => {
+    setCommonTime('');
+    setExceptions({});
+    setSelectedGroupId('all');
+    setGroupPickerOpen(false);
+  }, [workDate, costCenterId]);
+
+  const management = trpc.restaurants.groupCallTimeManagement.useQuery(
+    { workDate, costCenterId: selectedCenterId },
+    { enabled: contextReady, retry: false },
+  );
+  const history = trpc.restaurants.groupCallHistory.useQuery(
+    { startDate: archiveStart, endDate: archiveEnd, costCenterId: selectedCenterId },
+    { enabled: tab === 'archive' && selectedCenterId > 0 && archiveDatesAllowed, retry: false },
+  );
+  const groups: CallGroup[] = management.data?.groups || [];
+  const unsavedGroups = groups.filter(group => !group.eventAt);
+  const unsavedIds = new Set(unsavedGroups.map(group => group.id));
+  const selectedGroup = groups.find(group => String(group.id) === selectedGroupId);
+  const canSave = !!management.data?.canSave;
+  const hasInvalidException = unsavedGroups.some(group => exceptions[group.id] !== undefined && !validTime(exceptions[group.id]));
+  const resolvedTime = (group: CallGroup) => group.callTime || (exceptions[group.id] ?? commonTime);
+  const exceptionCount = unsavedGroups.filter(group => exceptions[group.id] !== undefined && exceptions[group.id] !== commonTime).length;
+  const savedCount = groups.length - unsavedGroups.length;
+
+  const save = trpc.restaurants.recordGroupCalls.useMutation({
+    onSuccess: async (result, input) => {
+      toast.success(`تم حفظ أوقات استدعاء ${result.savedCount} مجموعة`);
+      setExceptions({});
+      await Promise.all([
+        utils.restaurants.groupCallTimeManagement.invalidate({ workDate: input.workDate, costCenterId: input.costCenterId }),
+        utils.restaurants.groupCallHistory.invalidate(),
+        utils.restaurants.operationalRecords.invalidate({ workDate: input.workDate, costCenterId: input.costCenterId }),
+        utils.restaurants.operationalRecordsReport.invalidate(),
+      ]);
+    },
+    onError: async error => {
+      toast.error(error.message || 'تعذر حفظ أوقات الاستدعاء');
+      // Preserve the remaining draft if another session has already saved a group.
+      await Promise.all([
+        utils.restaurants.groupCallTimeManagement.invalidate(),
+        utils.restaurants.groupCallHistory.invalidate(),
+      ]);
+    },
+  });
+  const editingDisabled = save.isPending || management.isFetching || !canSave;
+  const handleSave = () => {
+    if (!contextReady || editingDisabled || !validTime(commonTime) || hasInvalidException || !unsavedGroups.length) return;
+    if (!window.confirm(`سيتم حفظ أوقات استدعاء ${unsavedGroups.length} مجموعة ليوم ${workDate} نهائيًا. لن يمكن تعديلها بعد الحفظ. هل تريد المتابعة؟`)) return;
+    save.mutate({
+      workDate, costCenterId: selectedCenterId, groupIds: unsavedGroups.map(group => group.id), time: commonTime,
+      exceptions: Object.entries(exceptions)
+        .filter(([id, time]) => unsavedIds.has(Number(id)) && time !== commonTime)
+        .map(([groupId, time]) => ({ groupId: Number(groupId), time })),
+    });
+  };
+
+  return <div className="mx-auto max-w-5xl space-y-6" dir="rtl">
+    <header>
+      <h1 className="flex items-center gap-2 text-2xl font-bold"><Clock className="h-6 w-6 text-primary" />إدارة أوقات الاستدعاء</h1>
+      <p className="mt-2 text-sm text-muted-foreground">وقت موحد لمجموعاتك، مع تخصيص وقت لمجموعة عند الحاجة.</p>
+    </header>
+
+    <Card><CardContent className="grid gap-4 pt-5 sm:grid-cols-2">
+      <div className="space-y-2"><Label htmlFor="call-work-date">اليوم التشغيلي</Label>
+        <Input id="call-work-date" type="date" value={workDate} min={startLimit || undefined} max={today || undefined}
+          disabled={save.isPending || !today} onChange={event => setWorkDate(event.target.value)} />
+        {!!workDate && !dateAllowed && !!today && <p className="text-xs text-destructive">اختر يومًا تشغيليًا من {startLimit} إلى {today}.</p>}
+      </div>
+      <div className="space-y-2"><Label htmlFor="call-cost-center">مركز التكلفة</Label>
+        <Select value={costCenterId} onValueChange={setCostCenterId} disabled={save.isPending || !scopeReady}>
+          <SelectTrigger id="call-cost-center" className="w-full"><SelectValue placeholder="اختر مركز التكلفة" /></SelectTrigger>
+          <SelectContent>{visibleCenters.map(center => <SelectItem key={center.id} value={String(center.id)}>{center.name}</SelectItem>)}</SelectContent>
+        </Select>
+        {scopeReady && visibleCenters.length === 0 && <p className="text-xs text-muted-foreground">لا توجد مراكز تكلفة متاحة لهذا الحساب.</p>}
+      </div>
+    </CardContent></Card>
+    {(operationalDay.isError || centers.isError || (isScoped && userCenters.isError)) &&
+      <p role="alert" className="rounded-lg border border-destructive/20 p-4 text-sm text-destructive">تعذر تحميل اليوم التشغيلي أو مراكز التكلفة. أعد تحميل الصفحة.</p>}
+
+    <Tabs value={tab} onValueChange={setTab}>
+      <TabsList><TabsTrigger value="manage"><Clock />تحديد الأوقات</TabsTrigger><TabsTrigger value="archive"><Archive />الأرشيف</TabsTrigger></TabsList>
+      <TabsContent value="manage" className="mt-4">
+        {!selectedCenterId ? <Card><CardContent className="py-10 text-center text-muted-foreground">اختر مركز التكلفة لعرض مجموعاتك.</CardContent></Card>
+          : !dateAllowed ? null
+          : management.isLoading ? <Card><CardContent className="py-10 text-center text-muted-foreground">جاري تحميل المجموعات وأوقاتها...</CardContent></Card>
+          : management.isError ? <Card><CardContent className="space-y-3 py-8 text-center"><p role="alert" className="text-destructive">{management.error.message || 'تعذر تحميل أوقات الاستدعاء'}</p><Button variant="outline" onClick={() => void management.refetch()}><RefreshCw className="h-4 w-4" />إعادة المحاولة</Button></CardContent></Card>
+          : groups.length === 0 ? <Card><CardContent className="py-10 text-center text-muted-foreground">لا توجد مجموعات متاحة لك في هذا المركز.</CardContent></Card>
+          : <Card>
+            <CardHeader className="border-b"><CardTitle className="flex items-center gap-2 text-base"><Clock className="h-5 w-5 text-primary" />تحديد وقت الاستدعاء<Badge variant="outline" className="ms-auto">{workDate}</Badge></CardTitle></CardHeader>
+            <CardContent className="space-y-6 pt-6">
+              <div className="grid gap-5 sm:grid-cols-2">
+                <div className="space-y-2"><Label htmlFor="common-call-time">وقت الاستدعاء الموحد</Label><Input id="common-call-time" type="time" className="h-12 text-lg" value={commonTime} disabled={editingDisabled} onChange={event => setCommonTime(event.target.value)} />
+                  <p className="text-xs text-muted-foreground">يُطبق على المجموعات غير المحفوظة، ما عدا الاستثناءات.</p>
+                </div>
+                <div className="space-y-2"><Label id="call-group-label">المجموعات</Label>
+                  <Popover open={groupPickerOpen} onOpenChange={setGroupPickerOpen}>
+                    <PopoverTrigger asChild><Button variant="outline" role="combobox" aria-labelledby="call-group-label" aria-expanded={groupPickerOpen} disabled={save.isPending} className="h-12 w-full justify-between font-normal"><span className="flex items-center gap-2"><Users className="h-4 w-4 text-muted-foreground" />{selectedGroup?.name || 'كل المجموعات'}{!selectedGroup && <Badge variant="secondary">{groups.length}</Badge>}</span><ChevronsUpDown className="h-4 w-4 text-muted-foreground" /></Button></PopoverTrigger>
+                    <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start" dir="rtl">
+                      <Command shouldFilter={false}><CommandList><CommandGroup heading="اختر مجموعة لتخصيص وقتها">
+                        <CommandItem value="all" onSelect={() => { setSelectedGroupId('all'); setGroupPickerOpen(false); }} className="justify-between"><span className="flex items-center gap-2"><Check className={`h-4 w-4 ${selectedGroupId === 'all' ? 'opacity-100' : 'opacity-0'}`} />كل المجموعات</span><span className="text-xs text-muted-foreground">{unsavedGroups.length === 0 ? 'الأوقات محفوظة' : timeLabel(commonTime)}</span></CommandItem>
+                        {groups.map(group => <CommandItem key={group.id} value={String(group.id)} onSelect={() => { setSelectedGroupId(String(group.id)); setGroupPickerOpen(false); }} className="justify-between gap-3 py-3">
+                          <span className="flex min-w-0 items-center gap-2"><Check className={`h-4 w-4 shrink-0 ${selectedGroupId === String(group.id) ? 'opacity-100' : 'opacity-0'}`} /><span className="truncate">{group.name}</span></span>
+                          <span className="flex shrink-0 items-center gap-2 text-xs">{group.eventAt ? <LockKeyhole aria-label="محفوظ نهائيًا" className="h-3.5 w-3.5 text-muted-foreground" /> : exceptions[group.id] !== undefined && exceptions[group.id] !== commonTime ? <span className="text-amber-600">استثناء</span> : null}<span className="rounded bg-muted px-2 py-1">{timeLabel(resolvedTime(group))}</span></span>
+                        </CommandItem>)}
+                      </CommandGroup></CommandList></Command>
+                    </PopoverContent>
+                  </Popover><p className="text-xs text-muted-foreground">اختر مجموعة إذا أردت استثناءها من الوقت الموحد.</p>
+                </div>
+              </div>
+              {selectedGroup && <section className="rounded-xl border border-primary/15 bg-primary/[0.03] p-4" aria-labelledby="exception-heading">
+                <h2 id="exception-heading" className="mb-3 text-sm font-semibold">وقت خاص — {selectedGroup.name}</h2>
+                <div className="flex flex-wrap items-end gap-4"><div className="w-full space-y-2 sm:w-60"><Label htmlFor="group-exception-time">وقت الاستدعاء للمجموعة</Label><Input id="group-exception-time" type="time" value={resolvedTime(selectedGroup)} disabled={!!selectedGroup.eventAt || editingDisabled} onChange={event => setExceptions(previous => ({ ...previous, [selectedGroup.id]: event.target.value }))} /></div>
+                  {!selectedGroup.eventAt && <Button variant="ghost" disabled={editingDisabled || exceptions[selectedGroup.id] === undefined} onClick={() => setExceptions(previous => { const next = { ...previous }; delete next[selectedGroup.id]; return next; })}>استخدام الوقت الموحد</Button>}
+                </div>
+                {selectedGroup.eventAt ? <p className="mt-3 flex items-center gap-1 text-xs text-muted-foreground"><LockKeyhole className="h-3.5 w-3.5" />محفوظ نهائيًا — سجله: {selectedGroup.actorName || '-'}</p> : <p className="mt-3 text-xs text-muted-foreground">يتغير وقت هذه المجموعة فقط.</p>}
+              </section>}
+              <div className="flex flex-wrap items-center justify-between gap-4 border-t pt-4">
+                <p className="text-xs leading-6 text-muted-foreground">{savedCount > 0 && `${savedCount} مجموعات محفوظة · `}{unsavedGroups.length} مجموعات غير محفوظة{exceptionCount > 0 && ` · ${exceptionCount} استثناء`}</p>
+                <Button onClick={handleSave} disabled={editingDisabled || !validTime(commonTime) || hasInvalidException || !unsavedGroups.length}><Save className="h-4 w-4" />{save.isPending ? 'جاري الحفظ...' : 'حفظ أوقات الاستدعاء'}</Button>
+              </div>
+              {!canSave && <p className="text-xs text-muted-foreground">{unsavedGroups.length === 0 ? 'جميع أوقات هذا اليوم محفوظة نهائيًا.' : 'استعراض أوقات الاستدعاء فقط لهذا الحساب أو اليوم.'}</p>}
+            </CardContent>
+          </Card>}
+      </TabsContent>
+      <TabsContent value="archive" className="mt-4 space-y-4">
+        <Card><CardHeader><CardTitle className="text-base">أرشيف أوقات الاستدعاء</CardTitle></CardHeader><CardContent className="grid gap-4 sm:grid-cols-2"><div className="space-y-2"><Label htmlFor="calls-archive-start">من اليوم التشغيلي</Label><Input id="calls-archive-start" type="date" min={startLimit || undefined} max={today || undefined} value={archiveStart} onChange={event => setArchiveStart(event.target.value)} /></div><div className="space-y-2"><Label htmlFor="calls-archive-end">إلى اليوم التشغيلي</Label><Input id="calls-archive-end" type="date" min={archiveStart || startLimit || undefined} max={today || undefined} value={archiveEnd} onChange={event => setArchiveEnd(event.target.value)} /></div></CardContent></Card>
+        {!selectedCenterId ? <p className="py-6 text-center text-sm text-muted-foreground">اختر مركز التكلفة لعرض الأرشيف.</p>
+          : !archiveDatesAllowed ? <p role="alert" className="text-sm text-destructive">اختر فترة صحيحة ضمن الأيام التشغيلية المتاحة.</p>
+          : history.isError ? <div className="space-y-3 rounded-lg border p-5 text-center"><p role="alert" className="text-sm text-destructive">{history.error.message || 'تعذر تحميل الأرشيف'}</p><Button variant="outline" onClick={() => void history.refetch()}>إعادة المحاولة</Button></div>
+          : <Card><CardContent className="pt-5"><Table><TableHeader><TableRow><TableHead>اليوم التشغيلي</TableHead><TableHead>المجموعة</TableHead><TableHead>وقت الاستدعاء</TableHead><TableHead>سجله</TableHead></TableRow></TableHeader><TableBody>
+            {history.isLoading ? <TableRow><TableCell colSpan={4} className="py-8 text-center text-muted-foreground">جاري تحميل الأرشيف...</TableCell></TableRow> : (history.data || []).map(record => <TableRow key={record.id}><TableCell>{record.workDate}</TableCell><TableCell>{record.groupName || '-'}</TableCell><TableCell className="font-medium">{timeLabel(attendanceTimeInput(record.eventAt))}</TableCell><TableCell>{record.actorName || '-'}</TableCell></TableRow>)}
+            {!history.isLoading && !history.data?.length && <TableRow><TableCell colSpan={4} className="py-8 text-center text-muted-foreground">لا توجد أوقات استدعاء محفوظة خلال هذه الفترة.</TableCell></TableRow>}
+          </TableBody></Table></CardContent></Card>}
+      </TabsContent>
+    </Tabs>
+  </div>;
+}

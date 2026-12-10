@@ -81,6 +81,7 @@ const LazyUsers = lazy(() => import("./pages/Users"));
 const LazyDashboard = lazy(() => import("./pages/Dashboard"));
 const LazyAttendanceSourceEvents = lazy(() => import("./pages/AttendanceSourceEvents"));
 const LazyLiveAttendanceReport = lazy(() => import("./pages/LiveAttendanceReport"));
+const LazyGroupCallTimes = lazy(() => import("./pages/GroupCallTimes"));
 const LazyPayrollBatchList = lazy(() => import("./pages/payroll/PayrollBatchList"));
 const LazyGroupCoverageReport = lazy(() => import("./pages/payroll/GroupCoverageReport"));
 const LazyPayrollBatchCreateSimple = lazy(() => import("./pages/payroll/PayrollBatchCreateSimple"));
@@ -104,6 +105,8 @@ const OPERATIONS_COST_REPORT_ROLES = [
 const OPERATIONAL_RECORD_REPORT_ROLES = [
   "admin_affairs",
 ] as const;
+
+const GROUP_CALL_TIME_ROLES = ['admin_affairs', 'supervisor_tolan', 'supervisor_malqa', 'restaurant_operations'] as const;
 
 function Router() {
   return (
@@ -195,6 +198,11 @@ function Router() {
       <Route path="/operations/restaurants">
         <ProtectedRoute>
           <RestaurantsManagement />
+        </ProtectedRoute>
+      </Route>
+      <Route path="/operations/call-times">
+        <ProtectedRoute allowedRoles={GROUP_CALL_TIME_ROLES}>
+          <LazyPage><LazyGroupCallTimes /></LazyPage>
         </ProtectedRoute>
       </Route>
       <Route path="/operations/cost-report">

@@ -2,9 +2,12 @@ import { useState, useEffect } from "react";
 import { trpc } from "@/lib/trpc";
 import { useLocation } from "wouter";
 import { Link } from "wouter";
+import { useAuth } from '@/_core/hooks/useAuth';
+import { GroupCallTimeField } from '@/components/GroupCallTimeField';
 
 export default function PayrollBatchCreateSimple() {
   const utils = trpc.useUtils();
+  const { user } = useAuth();
   const [, setLocation] = useLocation();
   const [periodStart, setPeriodStart] = useState("");
   const [periodEnd, setPeriodEnd] = useState("");
@@ -24,6 +27,14 @@ export default function PayrollBatchCreateSimple() {
   const { data: recentChanges } = trpc.groupSchedules.getRecentChanges.useQuery({ hoursThreshold: 24 });
   const { data: pendingFlagsCount } = (trpc as any).operationalDashboard?.getPendingCount?.useQuery?.() || { data: 0 };
   const hasPendingFlags = (pendingFlagsCount ?? 0) > 0;
+  const canReadGroupCalls = user?.role === 'admin_affairs' || user?.role === 'super_admin';
+  const callPeriodReady = !!periodStart && !!periodEnd && periodStart <= periodEnd;
+  const groupCalls = trpc.restaurants.operationalRecordsReport.useQuery({
+    startDate: periodStart,
+    endDate: periodEnd,
+    costCenterId: costCenterId ? Number(costCenterId) : undefined,
+    type: 'group_called',
+  }, { enabled: canReadGroupCalls && !!costCenterId && callPeriodReady, refetchOnWindowFocus: true });
 
   // ✅ تعبئة تلقائية عند القدوم من "تقرير تغطية المجموعات" برابط يحتوي معاملات جاهزة
   useEffect(() => {
@@ -364,7 +375,7 @@ export default function PayrollBatchCreateSimple() {
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
               {costCenterGroups.map((group: any) => (
-                <label
+                <div
                   key={group.id}
                   style={{
                     display: "flex",
@@ -375,9 +386,13 @@ export default function PayrollBatchCreateSimple() {
                     background: selectedGroupIds.includes(group.id) ? "#e3f2fd" : "#f9f9f9",
                     border: selectedGroupIds.includes(group.id) ? "1px solid #2196f3" : "1px solid #eee",
                     cursor: "pointer",
+                    flexWrap: 'wrap',
+                    justifyContent: 'space-between',
                   }}
                 >
+                  <label htmlFor={`batch-create-group-${group.id}`} style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: '160px', cursor: 'pointer' }}>
                   <input
+                    id={`batch-create-group-${group.id}`}
                     type="checkbox"
                     checked={selectedGroupIds.includes(group.id)}
                     onChange={() => handleToggleGroup(group.id)}
@@ -386,7 +401,11 @@ export default function PayrollBatchCreateSimple() {
                   <span style={{ fontWeight: selectedGroupIds.includes(group.id) ? "600" : "400" }}>
                     {group.name}
                   </span>
-                </label>
+                  </label>
+                  {canReadGroupCalls && <GroupCallTimeField groupId={group.id} groupName={group.name}
+                    calls={groupCalls.data || []} startDate={periodStart} endDate={periodEnd}
+                    ready={callPeriodReady} loading={groupCalls.isFetching} failed={groupCalls.isError} />}
+                </div>
               ))}
             </div>
           </div>
