@@ -7,7 +7,8 @@ import { transliterateName } from '@/utils/transliterate';
 import { trpc } from '@/lib/trpc';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
+import { CallDatePicker } from '@/components/CallDatePicker';
+import { CallTimePicker } from '@/components/CallTimePicker';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -253,8 +254,8 @@ export default function GroupCallTimes() {
 
     <Card><CardContent className="grid gap-4 pt-5 sm:grid-cols-2">
       <div className="space-y-2"><Label htmlFor="call-work-date">{copy.workDay}</Label>
-        <Input id="call-work-date" type="date" lang={language} value={workDate} min={startLimit || undefined} max={today || undefined}
-          disabled={contextSaving || !today} onChange={event => setWorkDate(event.target.value)} />
+        <CallDatePicker id="call-work-date" value={workDate} min={startLimit || undefined} max={today || undefined}
+          disabled={contextSaving || !today} onValueChange={setWorkDate} />
         {!!workDate && !dateAllowed && !!today && <p className="text-xs text-destructive">{interpolate(copy.dateRangeHint, { from: startLimit, to: today })}</p>}
       </div>
       <div className="space-y-2"><Label htmlFor={roleCenter ? 'call-center-tab' : 'call-cost-center'}>{copy.costCenter}</Label>
@@ -284,7 +285,7 @@ export default function GroupCallTimes() {
             <CardHeader className="border-b"><CardTitle className="flex items-center gap-2 text-base"><Clock className="h-5 w-5 text-primary" />{copy.setCallTime}<Badge variant="outline" className="ms-auto">{workDate}</Badge></CardTitle></CardHeader>
             <CardContent className="space-y-6 pt-6">
               <div className="grid gap-5 sm:grid-cols-2">
-                <div className="space-y-2"><Label htmlFor="common-call-time">{copy.commonTime}</Label><Input id="common-call-time" type="time" lang={language} className="h-12 text-lg" value={commonTime} disabled={editingDisabled} onChange={event => setCommonTime(event.target.value)} />
+                <div className="space-y-2"><Label htmlFor="common-call-time">{copy.commonTime}</Label><CallTimePicker id="common-call-time" className="h-12 text-lg" value={commonTime} disabled={editingDisabled} onValueChange={setCommonTime} />
                   <p className="text-xs text-muted-foreground">{copy.commonTimeHint}</p>
                 </div>
                 <div className="space-y-2"><Label id="call-group-label">{copy.groups}</Label>
@@ -304,7 +305,7 @@ export default function GroupCallTimes() {
               </div>
               {selectedGroup && <section className="rounded-xl border border-primary/15 bg-primary/[0.03] p-4" aria-labelledby="exception-heading">
                 <h2 id="exception-heading" className="mb-3 text-sm font-semibold">{interpolate(copy.specialTime, { group: displayName(selectedGroup.name) })}</h2>
-                <div className="flex flex-wrap items-end gap-4"><div className="w-full space-y-2 sm:w-60"><Label htmlFor="group-exception-time">{copy.groupCallTime}</Label><Input id="group-exception-time" type="time" lang={language} value={resolvedTime(selectedGroup)} disabled={!!selectedGroup.eventAt || editingDisabled} onChange={event => setExceptions(previous => ({ ...previous, [selectedGroup.id]: event.target.value }))} /></div>
+                <div className="flex flex-wrap items-end gap-4"><div className="w-full space-y-2 sm:w-60"><Label htmlFor="group-exception-time">{copy.groupCallTime}</Label><CallTimePicker id="group-exception-time" value={resolvedTime(selectedGroup)} disabled={!!selectedGroup.eventAt || editingDisabled} onValueChange={value => setExceptions(previous => ({ ...previous, [selectedGroup.id]: value }))} /></div>
                   {!selectedGroup.eventAt && <Button variant="ghost" disabled={editingDisabled || exceptions[selectedGroup.id] === undefined} onClick={() => setExceptions(previous => { const next = { ...previous }; delete next[selectedGroup.id]; return next; })}>{copy.useCommonTime}</Button>}
                 </div>
                 {selectedGroup.eventAt ? <p className="mt-3 flex items-center gap-1 text-xs text-muted-foreground"><LockKeyhole className="h-3.5 w-3.5" />{copy.finalSaved} — {copy.recordedBy}: {displayName(selectedGroup.actorName || '-')}</p> : <p className="mt-3 text-xs text-muted-foreground">{copy.onlyGroupChanges}</p>}
@@ -331,8 +332,8 @@ export default function GroupCallTimes() {
           <CardContent className="space-y-3 pt-6">
             <div className="flex flex-wrap items-end gap-4">
               <div className="w-full space-y-2 sm:w-60"><Label htmlFor="center-closing-time">{closingLabel}</Label>
-                <Input id="center-closing-time" type="time" lang={language} value={closingRecord ? attendanceTimeInput(closingRecord.eventAt) : closingTime}
-                  disabled={closingEditingDisabled} onChange={event => setClosingTime(event.target.value)} />
+                <CallTimePicker id="center-closing-time" value={closingRecord ? attendanceTimeInput(closingRecord.eventAt) : closingTime}
+                  disabled={closingEditingDisabled} onValueChange={setClosingTime} />
               </div>
               {!closingRecord && canRecordClosingTime && <Button onClick={handleSaveClosing} disabled={closingEditingDisabled || !validTime(closingTime)}><Save className="h-4 w-4" />{saveClosing.isPending ? copy.saving : copy.saveClosing}</Button>}
             </div>
@@ -348,8 +349,8 @@ export default function GroupCallTimes() {
               <CardHeader className="border-b"><CardTitle className="flex items-center gap-2 text-base"><Clock className="h-5 w-5 text-primary" />{tolanClosingLabel(type)}<Badge variant="outline" className="ms-auto">{workDate}</Badge></CardTitle></CardHeader>
               <CardContent className="space-y-3 pt-6">
                 <div className="space-y-2"><Label htmlFor={`tolan-${type}-time`}>{tolanClosingLabel(type)}</Label>
-                  <Input id={`tolan-${type}-time`} type="time" lang={language} value={record ? attendanceTimeInput(record.eventAt) : tolanClosingTimes[type]}
-                    disabled={fieldDisabled} onChange={event => setTolanClosingTimes(previous => ({ ...previous, [type]: event.target.value }))} />
+                  <CallTimePicker id={`tolan-${type}-time`} value={record ? attendanceTimeInput(record.eventAt) : tolanClosingTimes[type]}
+                    disabled={fieldDisabled} onValueChange={value => setTolanClosingTimes(previous => ({ ...previous, [type]: value }))} />
                 </div>
                 {!record && canRecordClosingTime && <Button onClick={() => handleSaveTolanClosing(type)} disabled={fieldDisabled || !validTime(tolanClosingTimes[type])}><Save className="h-4 w-4" />{saveTolanClosing.isPending && saveTolanClosing.variables?.type === type ? copy.saving : copy.saveClosing}</Button>}
                 {record ? <p className="flex items-center gap-1 text-xs text-muted-foreground"><LockKeyhole className="h-3.5 w-3.5" />{timeLabel(attendanceTimeInput(record.eventAt))} · {copy.finalSaved} — {copy.recordedBy}: {displayName(record.actorName || '-')}</p>
@@ -360,7 +361,7 @@ export default function GroupCallTimes() {
         </div>}
       </TabsContent>
       {canViewArchive && <TabsContent value="archive" className="mt-4 space-y-4">
-        <Card><CardHeader><CardTitle className="text-base">{copy.archiveTitle}</CardTitle></CardHeader><CardContent className="grid gap-4 sm:grid-cols-2"><div className="space-y-2"><Label htmlFor="calls-archive-start">{copy.archiveFrom}</Label><Input id="calls-archive-start" type="date" lang={language} min={startLimit || undefined} max={today || undefined} value={archiveStart} onChange={event => setArchiveStart(event.target.value)} /></div><div className="space-y-2"><Label htmlFor="calls-archive-end">{copy.archiveTo}</Label><Input id="calls-archive-end" type="date" lang={language} min={archiveStart || startLimit || undefined} max={today || undefined} value={archiveEnd} onChange={event => setArchiveEnd(event.target.value)} /></div></CardContent></Card>
+        <Card><CardHeader><CardTitle className="text-base">{copy.archiveTitle}</CardTitle></CardHeader><CardContent className="grid gap-4 sm:grid-cols-2"><div className="space-y-2"><Label htmlFor="calls-archive-start">{copy.archiveFrom}</Label><CallDatePicker id="calls-archive-start" min={startLimit || undefined} max={today || undefined} value={archiveStart} onValueChange={setArchiveStart} /></div><div className="space-y-2"><Label htmlFor="calls-archive-end">{copy.archiveTo}</Label><CallDatePicker id="calls-archive-end" min={archiveStart || startLimit || undefined} max={today || undefined} value={archiveEnd} onValueChange={setArchiveEnd} /></div></CardContent></Card>
         {!selectedCenterId ? <p className="py-6 text-center text-sm text-muted-foreground">{copy.selectCenterArchive}</p>
           : !archiveDatesAllowed ? <p role="alert" className="text-sm text-destructive">{copy.invalidArchiveRange}</p>
           : history.isError ? <div className="space-y-3 rounded-lg border p-5 text-center"><p role="alert" className="text-sm text-destructive">{errorMessage(history.error.message, copy.loadArchiveError)}</p><Button variant="outline" onClick={() => void history.refetch()}>{copy.retry}</Button></div>

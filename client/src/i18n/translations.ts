@@ -282,7 +282,7 @@ export const translations = {
     groupCallTimesPage: {
       title: 'إدارة أوقات الاستدعاء',
       subtitle: 'وقت موحد لمجموعاتك، مع تخصيص وقت لمجموعة عند الحاجة.',
-      tolan: 'تولان', malqa: 'الملقا', notRecorded: 'غير مسجل', am: 'ص', pm: 'م',
+      tolan: 'تولان', malqa: 'الملقا', notRecorded: 'غير مسجل', am: 'AM', pm: 'PM',
       workDay: 'اليوم التشغيلي', costCenter: 'مركز التكلفة', operatingCenter: 'مركز التشغيل',
       selectCenter: 'اختر مركز التكلفة', dateRangeHint: 'اختر يومًا تشغيليًا من {from} إلى {to}.',
       noAssignedCenter: 'لا يوجد مركز {center} مرتبط بهذا الحساب.', noCenters: 'لا توجد مراكز تكلفة متاحة لهذا الحساب.',

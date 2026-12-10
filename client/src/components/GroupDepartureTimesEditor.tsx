@@ -5,7 +5,7 @@ import { transliterateName } from '@/utils/transliterate';
 import { attendanceTimeInput } from '@shared/attendance-time';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
+import { CallTimePicker } from '@/components/CallTimePicker';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -74,7 +74,7 @@ export function GroupDepartureTimesEditor({ workDate, groups, records, canSave, 
     <CardContent className="space-y-6 pt-6">
       <div className="grid gap-5 sm:grid-cols-2">
         <div className="space-y-2"><Label htmlFor="common-departure-time">{copy.commonDepartureTime}</Label>
-          <Input id="common-departure-time" type="time" lang={language} className="h-12 text-lg" value={commonTime} disabled={editingDisabled} onChange={event => setCommonTime(event.target.value)} />
+          <CallTimePicker id="common-departure-time" className="h-12 text-lg" value={commonTime} disabled={editingDisabled} onValueChange={setCommonTime} />
           <p className="text-xs text-muted-foreground">{copy.commonTimeHint}</p>
         </div>
         <div className="space-y-2"><Label id="departure-group-label">{copy.departureGroups}</Label>
@@ -94,7 +94,7 @@ export function GroupDepartureTimesEditor({ workDate, groups, records, canSave, 
       </div>
       {selectedGroup && <section className="rounded-xl border border-primary/15 bg-primary/[0.03] p-4" aria-labelledby="departure-exception-heading">
         <h2 id="departure-exception-heading" className="mb-3 text-sm font-semibold">{interpolate(copy.specialTime, { group: displayName(selectedGroup.name) })}</h2>
-        <div className="flex flex-wrap items-end gap-4"><div className="w-full space-y-2 sm:w-60"><Label htmlFor="group-departure-time">{copy.groupDepartureTime}</Label><Input id="group-departure-time" type="time" lang={language} value={resolvedTime(selectedGroup.id)} disabled={!!selectedRecord || editingDisabled} onChange={event => setExceptions(previous => ({ ...previous, [selectedGroup.id]: event.target.value }))} /></div>
+        <div className="flex flex-wrap items-end gap-4"><div className="w-full space-y-2 sm:w-60"><Label htmlFor="group-departure-time">{copy.groupDepartureTime}</Label><CallTimePicker id="group-departure-time" value={resolvedTime(selectedGroup.id)} disabled={!!selectedRecord || editingDisabled} onValueChange={value => setExceptions(previous => ({ ...previous, [selectedGroup.id]: value }))} /></div>
           {!selectedRecord && <Button variant="ghost" disabled={editingDisabled || exceptions[selectedGroup.id] === undefined} onClick={() => setExceptions(previous => { const next = { ...previous }; delete next[selectedGroup.id]; return next; })}>{copy.useCommonTime}</Button>}
         </div>
         {selectedRecord ? <p className="mt-3 flex items-center gap-1 text-xs text-muted-foreground"><LockKeyhole className="h-3.5 w-3.5" />{copy.finalSaved} — {copy.recordedBy}: {displayName(selectedRecord.actorName || '-')}</p> : <p className="mt-3 text-xs text-muted-foreground">{copy.onlyGroupDepartureChanges}</p>}
