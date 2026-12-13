@@ -20,6 +20,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { recordQrWithSourceInbox } from '../attendance-source-inbox/qr-observer';
 import { parseAttendanceTime } from '../../shared/attendance-time';
+import { projectGuardAttendanceEvent, projectGuardAttendanceWorker } from '../guard-attendance-view';
 
   // Attendance System (Phase 4)
 export const attendanceRouter = router({
@@ -43,7 +44,7 @@ export const attendanceRouter = router({
     // Get worker info from QR code or manual code (without recording)
     getWorkerFromQR: publicProcedure
       .input(z.object({ qrToken: z.string() }))
-      .query(async ({ input }) => {
+      .query(async ({ input, ctx }) => {
         // Try to find worker by QR token first
         let worker: any = await db.getWorkerByQRToken(input.qrToken);
         
@@ -121,15 +122,19 @@ export const attendanceRouter = router({
           }
         }
         
-        return { 
-          worker, 
-          lastEvent: lastEvent ? {
-            ...lastEvent,
-            eventTime: lastEvent.eventTime instanceof Date 
-              ? lastEvent.eventTime.toISOString() 
-              : new Date(lastEvent.eventTime).toISOString()
+        const displayLastEvent = ctx.user?.role === 'guard' && lastEvent
+          ? projectGuardAttendanceEvent(lastEvent) : lastEvent;
+        const displayTodayEvents = ctx.user?.role === 'guard'
+          ? todayEvents.map(projectGuardAttendanceEvent) : todayEvents;
+        return {
+          worker: ctx.user?.role === 'guard' ? projectGuardAttendanceWorker(worker) : worker,
+          lastEvent: displayLastEvent ? {
+            ...displayLastEvent,
+            eventTime: displayLastEvent.eventTime instanceof Date
+              ? displayLastEvent.eventTime.toISOString()
+              : new Date(displayLastEvent.eventTime).toISOString()
           } : null,
-          todayEvents: todayEvents.map((e: any) => ({
+          todayEvents: displayTodayEvents.map((e: any) => ({
             ...e,
             eventTime: e.eventTime instanceof Date 
               ? e.eventTime.toISOString() 

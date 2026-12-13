@@ -36,6 +36,14 @@ export function createBiometricDirectoryWorkerProcedures(
   enabled: () => boolean = () => process.env.BIOMETRIC_SOURCE_DIRECTORY_ENABLED === 'true',
 ) {
   const allowed = protectedProcedure.use(requirePermissionFlag('canManageWorkers'));
+  const guardOrManager = protectedProcedure.use(async ({ ctx, next }) => {
+    const { ROLE_PERMISSIONS } = await import('../permissions');
+    if (ctx.user.role !== 'guard' && ctx.user.role !== 'super_admin' &&
+        !ROLE_PERMISSIONS[ctx.user.role]?.canManageWorkers) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'ليس لديك صلاحية ربط بصمة العامل.' });
+    }
+    return next();
+  });
   const identityId = z.string().min(1).max(128);
   const workerId = z.number().int().positive();
   const guarded = async <T>(operation: (context: DirectoryContext) => Promise<T>): Promise<T> => {
@@ -43,16 +51,32 @@ export function createBiometricDirectoryWorkerProcedures(
   };
   return {
     sourceBiometricMode: protectedProcedure.query(() => ({ enabled: enabled() })),
-    sourceBiometricUsers: allowed.input(z.object({ search: z.string().max(100).optional(),
+    sourceBiometricUsers: guardOrManager.input(z.object({ search: z.string().max(100).optional(),
       roster: z.enum(['current', 'historical', 'all']).default('current'),
       sortBy: z.enum(['device_user_id', 'name']).default('device_user_id'), currentWorkerId: workerId.optional(),
       page: z.number().int().min(1).max(10000).default(1), limit: z.number().int().min(1).max(100).default(50) }).strict())
-      .query(({ input }) => guarded(({ store, streamId }) => store.listUsers({ ...input, streamId }))),
-    sourceBiometricWorkerLinks: allowed.input(z.object({ workerId }).strict())
-      .query(({ input }) => guarded(({ store, streamId }) => store.listWorkerLinks({ workerId: input.workerId, streamId }))),
-    setSourceBiometricLink: allowed.input(z.object({ workerId, identityId,
+      .query(({ input, ctx }) => {
+        if (ctx.user.role === 'guard' && (!input.currentWorkerId || input.roster !== 'current')) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'يلزم اختيار عامل والبحث في مستخدمي البصمة الحاليين فقط.' });
+        }
+        return guarded(({ store, streamId }) => ctx.user.role === 'guard'
+          ? store.listUsers({ ...input, streamId }, 'guard-add-only')
+          : store.listUsers({ ...input, streamId }));
+      }),
+    sourceBiometricWorkerLinks: guardOrManager.input(z.object({ workerId }).strict())
+      .query(({ input, ctx }) => guarded(({ store, streamId }) => ctx.user.role === 'guard'
+        ? store.listWorkerLinks({ workerId: input.workerId, streamId }, 'guard-add-only')
+        : store.listWorkerLinks({ workerId: input.workerId, streamId }))),
+    setSourceBiometricLink: guardOrManager.input(z.object({ workerId, identityId,
       expectedLinkId: z.string().uuid().nullable(), confirmHistorical: z.boolean().default(false) }).strict())
-      .mutation(({ input, ctx }) => guarded(({ store, streamId }) => store.setLink({ ...input, streamId, actor: ctx.user.id }))),
+      .mutation(({ input, ctx }) => {
+        if (ctx.user.role === 'guard' && input.confirmHistorical) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'لا يمكن ربط هوية بصمة مؤرشفة.' });
+        }
+        return guarded(({ store, streamId }) => ctx.user.role === 'guard'
+          ? store.setLink({ ...input, streamId, actor: ctx.user.id }, 'guard-add-only')
+          : store.setLink({ ...input, streamId, actor: ctx.user.id }));
+      }),
     revokeSourceBiometricLink: allowed.input(z.object({ workerId, identityId, expectedLinkId: z.string().uuid() }).strict())
       .mutation(({ input, ctx }) => guarded(({ store, streamId }) => store.revokeLink({ ...input, streamId, actor: ctx.user.id }))),
   };

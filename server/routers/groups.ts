@@ -18,6 +18,7 @@ import PDFDocument from "pdfkit";
 import ExcelJS from "exceljs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { projectGuardGroup } from '../guard-attendance-view';
 
 const SCOPED_OPERATIONS_ROLES = new Set(['supervisor_tolan', 'supervisor_malqa', 'restaurant_operations']);
 
@@ -36,6 +37,7 @@ async function filterGroupsForOperationalUser(rows: any[], user: any) {
 export const groupsRouter = router({
     list: protectedProcedure.query(async ({ ctx }) => {
       const rows = await db.getAllGroups();
+      if (ctx.user.role === 'guard') return rows.map(projectGuardGroup);
       return await filterGroupsForOperationalUser(rows, ctx.user);
     }),
     

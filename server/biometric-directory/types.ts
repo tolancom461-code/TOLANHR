@@ -73,10 +73,13 @@ export interface RevokeDirectoryLinkInput {
   expectedLinkId: string;
 }
 
+/** Selected by authenticated application code, never accepted in procedure input. */
+export type DirectoryAccessPolicy = 'guard-add-only';
+
 export interface BiometricDirectoryStore extends DirectoryCacheStore {
-  listUsers(input: ListDirectoryUsersInput): Promise<DirectoryUsersResult>;
-  listWorkerLinks(input: { workerId: number; streamId?: string }): Promise<{ items: WorkerLinkItem[] }>;
-  setLink(input: SetDirectoryLinkInput): Promise<{ link: WorkerLinkItem; unchanged: boolean }>;
+  listUsers(input: ListDirectoryUsersInput, policy?: DirectoryAccessPolicy): Promise<DirectoryUsersResult>;
+  listWorkerLinks(input: { workerId: number; streamId?: string }, policy?: DirectoryAccessPolicy): Promise<{ items: WorkerLinkItem[] }>;
+  setLink(input: SetDirectoryLinkInput, policy?: DirectoryAccessPolicy): Promise<{ link: WorkerLinkItem; unchanged: boolean }>;
   revokeLink(input: RevokeDirectoryLinkInput): Promise<{ revoked: true; linkId: string; unchanged: boolean }>;
 }
 

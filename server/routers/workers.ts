@@ -48,6 +48,26 @@ function biometricIntegrationToTrpcError(error: unknown): TRPCError {
   // Workers Management
 export const workersRouter = router({
     ...biometricDirectoryWorkerProcedures,
+    guardLookup: protectedProcedure
+      .input(z.object({ code: z.string().trim().min(1).max(50).regex(/^[^\u0000-\u001f\u007f%_*?]+$/) }).strict())
+      .use(async ({ ctx, next }) => {
+        if (ctx.user.role !== 'guard') throw new TRPCError({ code: 'FORBIDDEN', message: 'هذا البحث متاح لحارس البوابة فقط.' });
+        return next();
+      })
+      .query(async ({ input }) => {
+        try {
+          const worker = await db.getGuardWorkerByCode(input.code);
+          if (!worker) return { worker: null };
+          // Project again at the API boundary so an accidental DB expansion cannot expose private data.
+          const limited = { id: worker.id, code: worker.code, fullName: worker.fullName,
+            photoUrl: worker.photoUrl, groupName: worker.groupName, status: worker.status,
+            biometricPersonCode: worker.biometricPersonCode };
+          const [enriched] = await attachWorkerSourceBiometricLinks([limited]);
+          return { worker: enriched };
+        } catch {
+          throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'تعذر البحث عن العامل. أعد المحاولة أو راجع المسؤول.' });
+        }
+      }),
     list: protectedProcedure
       .query(async ({ ctx }) => {
         return await db.getAllWorkers();

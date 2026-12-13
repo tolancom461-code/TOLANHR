@@ -16,6 +16,7 @@ import { parse as parseCookieHeader } from "cookie";
 import { registerBiometricWebBridgeRoutes } from "../biometric-web-bridge";
 import { sdk } from './sdk';
 import { createLiveAttendanceViewerHttpGuard } from './live-attendance-viewer-access';
+import { createGuardHttpGuard } from './guard-access';
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -98,6 +99,7 @@ async function startServer() {
 
   // This account may use only its report API and the session's CSRF endpoint.
   app.use('/api', createLiveAttendanceViewerHttpGuard(req => sdk.authenticateRequest(req)));
+  app.use('/api', createGuardHttpGuard(req => sdk.authenticateRequest(req)));
 
   // ==========================================
   // CSRF TOKEN ENDPOINT

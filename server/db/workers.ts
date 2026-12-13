@@ -86,6 +86,30 @@ export async function getWorkerByCode(code: string): Promise<DbWorker | undefine
   return result.length > 0 ? result[0] : undefined;
 }
 
+export interface GuardWorkerLookup {
+  id: number;
+  code: string;
+  fullName: string;
+  photoUrl: string | null;
+  groupName: string | null;
+  status: string;
+  biometricPersonCode: string | null;
+}
+
+/** Exact full-code lookup with a deliberately limited guard-facing projection. */
+export async function getGuardWorkerByCode(code: string): Promise<GuardWorkerLookup | null> {
+  const db = await getDb();
+  if (!db) throw new Error('GUARD_WORKER_LOOKUP_UNAVAILABLE');
+  const result = await db.select({
+    id: workers.id, code: workers.code, fullName: workers.fullName, photoUrl: workers.photoUrl,
+    groupName: groups.name, status: workers.status, biometricPersonCode: workers.biometricPersonCode,
+  }).from(workers).leftJoin(groups, eq(workers.groupId, groups.id))
+    .where(sql`BINARY ${workers.code} = BINARY ${code}`).limit(2);
+  // A duplicate code is unsafe to resolve by order or by the first matching row.
+  if (result.length > 1) throw new Error('GUARD_WORKER_CODE_AMBIGUOUS');
+  return result[0] ? { ...result[0], status: result[0].status ?? 'inactive' } : null;
+}
+
 export async function getWorkerByBiometricPersonCode(personCode: string): Promise<DbWorker | undefined> {
   const db = await getDb();
   if (!db) return undefined;

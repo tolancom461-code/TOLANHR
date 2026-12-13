@@ -11,8 +11,8 @@ function fixture(role: string | null = 'super_admin') {
     setLink: vi.fn(async () => ({ link: { linkId }, unchanged: false })),
     revokeLink: vi.fn(async () => ({ revoked: true, linkId, unchanged: false })) };
   const load = vi.fn(async () => ({ store, streamId }));
-  const api = router(createBiometricDirectoryWorkerProcedures(load as any, () => true));
-  const caller = api.createCaller({ user: role === null ? null : { id: 7, role } } as any);
+  const api = router({ workers: router(createBiometricDirectoryWorkerProcedures(load as any, () => true)) });
+  const caller = api.createCaller({ user: role === null ? null : { id: 7, role } } as any).workers;
   return { store, load, caller };
 }
 describe('worker identity link authorization and API boundary', () => {
@@ -69,5 +69,31 @@ describe('worker identity link authorization and API boundary', () => {
     await expect(lab.caller.sourceBiometricUsers({ sortBy: 'name', orderBy: 'device_user_id' } as any)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(lab.load).toHaveBeenCalledTimes(1);
     expect(lab.store.listUsers).toHaveBeenCalledTimes(1);
+  });
+  it('requires guard worker context and the current roster before loading the directory', async () => {
+    const lab = fixture('guard');
+    for (const input of [{}, { currentWorkerId: 1, roster: 'historical' }, { currentWorkerId: 1, roster: 'all' }]) {
+      await expect(lab.caller.sourceBiometricUsers(input as any)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    expect(lab.load).not.toHaveBeenCalled();
+    await lab.caller.sourceBiometricUsers({ currentWorkerId: 1, search: '00017' });
+    expect(lab.store.listUsers).toHaveBeenCalledWith({ currentWorkerId: 1, search: '00017', roster: 'current',
+      sortBy: 'device_user_id', page: 1, limit: 50, streamId }, 'guard-add-only');
+    await lab.caller.sourceBiometricWorkerLinks({ workerId: 1 });
+    expect(lab.store.listWorkerLinks).toHaveBeenCalledWith({ workerId: 1, streamId }, 'guard-add-only');
+  });
+  it('derives guard add-only authority from the session and denies historical confirmation and revocation', async () => {
+    const lab = fixture('guard');
+    await lab.caller.setSourceBiometricLink({ workerId: 1, identityId: '73', expectedLinkId: null });
+    expect(lab.store.setLink).toHaveBeenCalledWith({ workerId: 1, identityId: '73', expectedLinkId: null,
+      confirmHistorical: false, streamId, actor: 7 }, 'guard-add-only');
+    await expect(lab.caller.setSourceBiometricLink({ workerId: 1, identityId: '73', expectedLinkId: null,
+      confirmHistorical: true })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(lab.caller.setSourceBiometricLink({ workerId: 1, identityId: '73', expectedLinkId: null,
+      policy: undefined } as any)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(lab.caller.revokeSourceBiometricLink({ workerId: 1, identityId: '73', expectedLinkId: linkId }))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(lab.store.setLink).toHaveBeenCalledTimes(1);
+    expect(lab.store.revokeLink).not.toHaveBeenCalled();
   });
 });

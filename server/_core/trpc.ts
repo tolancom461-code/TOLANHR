@@ -4,6 +4,7 @@ import superjson from "superjson";
 import type { TrpcContext } from "./context";
 import type { UserRole } from "../../drizzle/schema";
 import { isLiveAttendanceViewerProcedureAllowed } from './live-attendance-viewer-access';
+import { isGuardProcedureAllowed } from './guard-access';
 
 const t = initTRPC.context<TrpcContext>().create({
   transformer: superjson,
@@ -11,6 +12,9 @@ const t = initTRPC.context<TrpcContext>().create({
 
 export const router = t.router;
 const scopedProcedure = t.procedure.use(t.middleware(async ({ ctx, path, next }) => {
+  if (!isGuardProcedureAllowed(ctx.user?.role, path)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'هذا الإجراء غير متاح لحساب الحارس.' });
+  }
   if (!isLiveAttendanceViewerProcedureAllowed(ctx.user?.role, path)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'صلاحية هذا الحساب تقتصر على تقرير الحضور المباشر.' });
   }

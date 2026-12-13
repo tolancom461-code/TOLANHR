@@ -92,8 +92,8 @@ import { Badge } from "./ui/badge";
 type UserRoleType = 'guard' | 'supervisor_tolan' | 'supervisor_malqa' | 'admin_affairs' | 'accountant' | 'operations_cost_accountant' | 'auditor' | 'finance_manager' | 'executive' | 'super_admin' | 'restaurant_operations' | 'data_entry' | 'live_attendance_viewer';
 
 const ROLE_ALLOWED_PATHS: Record<UserRoleType, string[] | 'all'> = {
-  // الحارس: فقط تسجيل الحضور (بدون سجل الحضور وبدون تقارير الحضور)
-  guard: ['/attendance', '/profile'],
+  // Guard worker screen exposes only lookup and add-only biometric linking.
+  guard: ['/attendance', '/workers', '/profile'],
   supervisor_tolan: ['/operations/staffing', '/operations/call-times', '/profile'],
   supervisor_malqa: ['/operations/staffing', '/operations/call-times', '/profile'],
   // الشؤون الإدارية: بدون صفحة المستخدمين
@@ -369,7 +369,7 @@ function DashboardLayoutContent({
   
   // جلب عدد البصمات المعلقة للأدوار التي تستخدم مركز مراجعة البصمات فقط
   const { data: pendingPunchesCount = 0 } = trpc.attendance.getPendingCount.useQuery(undefined, {
-    enabled: !isOperationsCostAccountant && !isLiveAttendanceViewer,
+    enabled: userRole !== 'guard' && !isOperationsCostAccountant && !isLiveAttendanceViewer,
   });
   
   // حفظ حالة الطي/الفتح لكل قسم

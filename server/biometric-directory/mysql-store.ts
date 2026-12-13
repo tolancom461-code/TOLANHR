@@ -69,7 +69,7 @@ const LINK_PROFILE = `l.id AS link_id, l.stream_id, l.source_identity_id, l.work
   DATE_FORMAT(u.identity_ended_at_utc,'%Y-%m-%dT%H:%i:%s.%fZ') AS ended_iso,
   DATE_FORMAT(l.created_at_utc,'%Y-%m-%dT%H:%i:%s.%fZ') AS linked_iso`;
 
-/** Supplied application pool only; writes exclusively the two directory/link tables. */
+/** Supplied application pool only; guard links also append to the existing audit log. */
 export function createMysqlBiometricDirectoryStore(pool: Pool, expectedDatabase: string): BiometricDirectoryStore {
   if (typeof expectedDatabase !== 'string' || !/^[A-Za-z0-9_]+$/.test(expectedDatabase)) throw invalid();
   let readiness: Promise<void> | null = null;
@@ -125,9 +125,28 @@ export function createMysqlBiometricDirectoryStore(pool: Pool, expectedDatabase:
     return rows[0] ?? null;
   }
   async function lockWorker(connection: PoolConnection, workerId: number, allowMissing = false) {
-    const [rows] = await connection.execute<RowDataPacket[]>('SELECT id, code, full_name, status FROM workers WHERE id = ? FOR UPDATE', [workerId]);
+    const [rows] = await connection.execute<RowDataPacket[]>('SELECT id, code, full_name, status, biometric_person_code FROM workers WHERE id = ? FOR UPDATE', [workerId]);
     if (!rows[0] && !allowMissing) throw new BiometricDirectoryError('BIOMETRIC_DIRECTORY_WORKER_NOT_FOUND', 404);
     return rows[0] ?? null;
+  }
+  function guardWorker(worker: RowDataPacket | null) {
+    if (!worker) throw new BiometricDirectoryError('BIOMETRIC_DIRECTORY_WORKER_NOT_FOUND', 404);
+    if (worker.status !== 'active') throw new BiometricDirectoryError('BIOMETRIC_DIRECTORY_WORKER_INACTIVE', 409);
+    if (worker.biometric_person_code !== null && typeof worker.biometric_person_code !== 'string') throw schema();
+    if (typeof worker.biometric_person_code === 'string' && worker.biometric_person_code.trim()) {
+      throw new BiometricDirectoryError('BIOMETRIC_DIRECTORY_LEGACY_LINK_CONFLICT', 409);
+    }
+  }
+  async function workerActiveLinks(connection: PoolConnection, workerId: number, lock = false) {
+    // Worker-row locking serializes guard additions even when the identities differ or use different streams.
+    const [rows] = await connection.execute<RowDataPacket[]>(`SELECT id, stream_id, source_identity_id, worker_id FROM ${LINKS}
+      WHERE worker_id = ? AND status = 'active'${lock ? ' FOR UPDATE' : ''}`, [workerId]);
+    return rows;
+  }
+  async function guardReadWorker(connection: PoolConnection, workerId: number, requireUnlinked: boolean) {
+    const [rows] = await connection.execute<RowDataPacket[]>('SELECT id, status, biometric_person_code FROM workers WHERE id = ?', [workerId]);
+    guardWorker(rows[0] ?? null);
+    if (requireUnlinked && (await workerActiveLinks(connection, workerId)).length) throw conflict();
   }
   async function activeLink(connection: PoolConnection, streamId: string, identityId: string) {
     const [rows] = await connection.execute<RowDataPacket[]>(`SELECT id, worker_id FROM ${LINKS} WHERE stream_id = ? AND source_identity_id = ? AND status = 'active' FOR UPDATE`, [streamId, identityId]);
@@ -169,8 +188,9 @@ export function createMysqlBiometricDirectoryStore(pool: Pool, expectedDatabase:
         return { upserted: items.length };
       }));
     },
-    listUsers(value: ListDirectoryUsersInput) {
+    listUsers(value: ListDirectoryUsersInput, policy) {
       const input = listInput(value);
+      if (policy === 'guard-add-only' && (!input.currentWorkerId || input.roster !== 'current')) throw invalid();
       const clauses = ['u.stream_id = ?'];
       const params: Array<string | number> = [input.streamId];
       if (input.roster !== 'all') { clauses.push('u.status = ?'); params.push(input.roster); }
@@ -182,6 +202,7 @@ export function createMysqlBiometricDirectoryStore(pool: Pool, expectedDatabase:
       const joins = `FROM ${USERS} u LEFT JOIN ${LINKS} l ON l.stream_id = u.stream_id AND l.current_source_identity_id = u.source_identity_id
         LEFT JOIN workers w ON w.id = l.worker_id WHERE ${clauses.join(' AND ')}`;
       return use(async connection => {
+        if (policy === 'guard-add-only') await guardReadWorker(connection, input.currentWorkerId!, true);
         const [[count]] = await connection.execute<RowDataPacket[]>(`SELECT COUNT(*) AS total ${joins}`, params);
         const total = Number(count.total);
         if (!Number.isSafeInteger(total) || total < 0) throw schema();
@@ -196,11 +217,12 @@ export function createMysqlBiometricDirectoryStore(pool: Pool, expectedDatabase:
         return { items, page: { number: input.page, limit: input.limit, total, totalPages: Math.max(1, Math.ceil(total / input.limit)) } };
       });
     },
-    listWorkerLinks(value) {
+    listWorkerLinks(value, policy) {
       const input = snapshot(value, ['workerId', 'streamId']);
       const workerId = positiveId(input.workerId);
       const streamId = input.streamId === undefined ? undefined : uuid(input.streamId);
       return use(async connection => {
+        if (policy === 'guard-add-only') await guardReadWorker(connection, workerId, false);
         const [rows] = await connection.execute<RowDataPacket[]>(`SELECT ${LINK_PROFILE} FROM ${LINKS} l LEFT JOIN ${USERS} u
           ON u.stream_id = l.stream_id AND u.source_identity_id = l.source_identity_id
           WHERE l.worker_id = ? AND l.status = 'active'${streamId ? ' AND l.stream_id = ?' : ''} ORDER BY l.created_at_utc, l.id LIMIT 501`, streamId ? [workerId, streamId] : [workerId]);
@@ -208,17 +230,30 @@ export function createMysqlBiometricDirectoryStore(pool: Pool, expectedDatabase:
         return { items: rows.map(decodeLink) };
       });
     },
-    setLink(value: SetDirectoryLinkInput) {
+    setLink(value: SetDirectoryLinkInput, policy) {
       const input = setInput(value);
       return use(connection => transaction(connection, async () => {
         const worker = await lockWorker(connection, input.workerId);
         if (!worker) throw new BiometricDirectoryError('BIOMETRIC_DIRECTORY_WORKER_NOT_FOUND', 404);
         if (worker.status !== 'active') throw new BiometricDirectoryError('BIOMETRIC_DIRECTORY_WORKER_INACTIVE', 409);
+        if (policy === 'guard-add-only') guardWorker(worker);
         const user = await profile(connection, input.streamId, input.identityId, true);
         if (!user) throw new BiometricDirectoryError('BIOMETRIC_DIRECTORY_IDENTITY_NOT_FOUND', 404);
+        if (policy === 'guard-add-only' && user.status !== 'current') {
+          throw new BiometricDirectoryError('BIOMETRIC_DIRECTORY_HISTORICAL_FORBIDDEN', 409);
+        }
         if (user.status === 'historical' && !input.confirmHistorical) throw new BiometricDirectoryError('BIOMETRIC_DIRECTORY_HISTORICAL_CONFIRMATION_REQUIRED', 409);
         if (!['current', 'historical'].includes(user.status)) throw schema();
         const current = await activeLink(connection, input.streamId, input.identityId);
+        if (policy === 'guard-add-only') {
+          const workerLinks = await workerActiveLinks(connection, input.workerId, true);
+          const replay = current && Number(current.worker_id) === input.workerId && workerLinks.length === 1 &&
+            workerLinks[0].id === current.id && workerLinks[0].stream_id === input.streamId &&
+            workerLinks[0].source_identity_id === input.identityId &&
+            (input.expectedLinkId === null || input.expectedLinkId === current.id);
+          if (replay) return { link: await linkItem(connection, current.id), unchanged: true };
+          if (current || workerLinks.length || input.expectedLinkId !== null) throw conflict();
+        }
         if (current) {
           if (current.id !== input.expectedLinkId || Number(current.worker_id) !== input.workerId) throw conflict();
           return { link: await linkItem(connection, current.id), unchanged: true };
@@ -231,6 +266,14 @@ export function createMysqlBiometricDirectoryStore(pool: Pool, expectedDatabase:
           VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(6), NULL, NULL)`,
         [linkId, input.streamId, input.identityId, input.workerId, user.device_id, user.device_user_id, user.display_name,
           user.device_name, user.serial_number, worker.full_name, input.actor]);
+        if (policy === 'guard-add-only') {
+          await connection.execute(`INSERT INTO audit_log (user_id, action, table_name, record_id, old_values, new_values)
+            VALUES (?, 'LINK_WORKER_BIOMETRIC', 'workers', ?, ?, ?)`, [input.actor, input.workerId,
+            JSON.stringify({ sourceBiometricLink: null }), JSON.stringify({ workerId: input.workerId, workerCode: worker.code,
+              workerName: worker.full_name, linkId, streamId: input.streamId, identityId: input.identityId,
+              deviceUserId: user.device_user_id, deviceId: user.device_id, deviceName: user.device_name,
+              displayName: user.display_name, actor: input.actor })]);
+        }
         return { link: await linkItem(connection, linkId), unchanged: false };
       }));
     },

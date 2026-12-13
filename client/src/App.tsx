@@ -71,6 +71,8 @@ import PaymentVoucher from "./pages/PaymentVoucher";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import DashboardLayout from "./components/DashboardLayout";
 import { lazy, useEffect } from "react";
+import { useGuardIdleReturn } from '@/hooks/useGuardIdleReturn';
+import { GUARD_ATTENDANCE_PATH, isGuardPageAllowed } from '@shared/guard-page-policy';
 import LazyPage from "./components/LazyPage";
 
 // Lazy load heavy pages for code splitting
@@ -399,12 +401,14 @@ const NO_SIDEBAR_PATHS = ['/', '/home', '/local-login', '/workers/'];
 function AppWithLayout() {
   const [location, setLocation] = useLocation();
   const { user, loading: authLoading, isAuthenticated } = useAuth();
+  useGuardIdleReturn(isAuthenticated ? user?.role : undefined, location);
   const singlePagePath = user?.role === 'operations_cost_accountant' ? '/operations/cost-report'
     : user?.role === 'live_attendance_viewer' ? '/attendance/live-report' : null;
   const isOperationsStaff = ['supervisor_tolan', 'supervisor_malqa', 'restaurant_operations'].includes(String(user?.role || ''));
   const entryPagePath = isOperationsStaff && ['/', '/home', '/local-login', '/dashboard'].includes(location)
     ? '/operations/call-times' : null;
-  const redirectPath = singlePagePath || entryPagePath;
+  const guardPagePath = user?.role === 'guard' && !isGuardPageAllowed(location) ? GUARD_ATTENDANCE_PATH : null;
+  const redirectPath = singlePagePath || entryPagePath || guardPagePath;
 
   useEffect(() => {
     if (!authLoading && isAuthenticated && redirectPath && location !== redirectPath) {

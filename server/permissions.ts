@@ -46,8 +46,8 @@ export const ROLE_PERMISSIONS: Record<UserRole, {
   guard: {
     label: "Guard",
     labelAr: "حارس",
-    // الحارس: فقط تسجيل الحضور - بدون سجل الحضور وبدون تقارير الحضور
-    pages: ["attendance"],
+    // Worker access is exact-code lookup and add-only linking, not worker management.
+    pages: ["attendance", "workers"],
     canCreateBatch: false,
     canManageDeductions: false,
     canDeleteBatch: false,

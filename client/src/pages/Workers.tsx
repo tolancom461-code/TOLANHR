@@ -25,8 +25,16 @@ import WorkerBiometricLinkStatus from '@/components/WorkerBiometricLinkStatus';
 import { fileToBase64 } from '@/lib/imageCompression';
 import { useAuth } from '@/hooks/useAuth';
 import { canManageWorkerPhotos } from '@shared/workerPhotoPolicy';
+import GuardWorkersLookup from '@/components/GuardWorkersLookup';
 
 export default function Workers() {
+  const { user, isLoading, error } = useAuth();
+  if (isLoading) return <DashboardLayout><p className="p-6 text-sm text-muted-foreground">جارٍ التحقق من الحساب…</p></DashboardLayout>;
+  if (error || !user) return <DashboardLayout><p role="alert" className="p-6 text-sm text-destructive">تعذر التحقق من الحساب.</p></DashboardLayout>;
+  return user.role === 'guard' ? <GuardWorkersLookup /> : <WorkersManagement />;
+}
+
+function WorkersManagement() {
   const hasPermission = () => true; // Existing worker-management behavior remains unchanged.
   const { user } = useAuth();
   const isDataEntry = user?.role === 'data_entry';

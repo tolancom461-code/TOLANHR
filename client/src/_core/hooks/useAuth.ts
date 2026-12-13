@@ -27,8 +27,8 @@ export function useAuth(options?: UseAuthOptions) {
   });
 
   const logout = useCallback(async () => {
-    if (meQuery.data?.role === 'live_attendance_viewer') {
-      // انتظر إزالة جلسة هذا الدور قبل إعادة التوجيه حتى لا يعيده الحارس إلى التقرير.
+    if (meQuery.data?.role === 'live_attendance_viewer' || meQuery.data?.role === 'guard') {
+      // Finish clearing restricted-role sessions before their default-page redirect can run.
       try {
         await logoutMutation.mutateAsync();
       } catch {
