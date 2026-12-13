@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { Fingerprint, Loader2, Search, Users } from 'lucide-react';
 import { trpc } from '@/lib/trpc';
 import BiometricSourceLinkPicker from '@/components/BiometricSourceLinkPicker';
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
+import WorkerPhotoPreview from '@/components/WorkerPhotoPreview';
+import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -65,7 +66,9 @@ export default function GuardWorkersLookup() {
           : resultIsCurrent && lookup.data?.worker === null ? <p className="text-sm text-muted-foreground">لم يتم العثور على عامل بهذا الرقم.</p>
           : worker ? <Card className="overflow-hidden">
             <CardHeader className="flex flex-row items-center gap-3 space-y-0">
-              <Avatar className="h-14 w-14"><AvatarImage src={worker.photoUrl || undefined} alt={worker.fullName} /><AvatarFallback>{worker.fullName.trim().slice(0, 2)}</AvatarFallback></Avatar>
+              {worker.photoUrl ? <WorkerPhotoPreview key={worker.id} src={worker.photoUrl} workerName={worker.fullName}
+                className="h-14 w-14" roundedClassName="rounded-full" />
+                : <Avatar className="h-14 w-14"><AvatarFallback>{worker.fullName.trim().slice(0, 2)}</AvatarFallback></Avatar>}
               <div><h2 className="text-lg font-semibold">{worker.fullName}</h2><p className="text-sm text-muted-foreground">رقم العامل <bdi>{worker.code}</bdi></p></div>
             </CardHeader>
             <CardContent className="grid gap-4 sm:grid-cols-3">
