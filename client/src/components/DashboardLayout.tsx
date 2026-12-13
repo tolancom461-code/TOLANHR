@@ -395,7 +395,7 @@ function DashboardLayoutContent({
     .map(section => ({
       ...section,
       items: section.items
-        .filter(item => isPathAllowed(userRole, item.path) && !(isOperationsStaff && item.path === '/profile'))
+        .filter(item => isPathAllowed(userRole, item.path) && !((isOperationsStaff || userRole === 'guard') && item.path === '/profile'))
         .map(item => {
           if (item.path === "/punches/review") {
             return { ...item, badge: pendingPunchesCount };
@@ -530,7 +530,7 @@ function DashboardLayoutContent({
                   <DropdownMenuItem disabled className="text-xs text-muted-foreground">
                     {user?.email}
                   </DropdownMenuItem>
-                  {!isOperationsCostAccountant && !isLiveAttendanceViewer && !isOperationsStaff && (
+                  {userRole !== 'guard' && !isOperationsCostAccountant && !isLiveAttendanceViewer && !isOperationsStaff && (
                     <DropdownMenuItem onClick={() => setLocation("/profile")}>
                       <User className="mr-2 h-4 w-4" />
                       <span>{t.general.profile}</span>
