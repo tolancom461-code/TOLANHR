@@ -38,7 +38,7 @@ export function payrollPeriodsForSchedule(db: DatabaseReadExecutor, groupId: num
 }
 
 /** Weekly schedule writers take the same group locks before checking batch periods. */
-export async function lockPayrollGroups(db: Database, groupIds: number[]) {
+export async function lockPayrollGroups(db: DatabaseReadExecutor, groupIds: number[]) {
   if (groupIds.length === 0) return [];
   const rows = await db.select({ id: groups.id }).from(groups)
     .where(inArray(groups.id, groupIds)).orderBy(groups.id).for('update');

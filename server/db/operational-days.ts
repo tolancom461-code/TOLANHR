@@ -30,6 +30,7 @@ import {
   workers,
 } from '../../drizzle/schema';
 import { getDb } from './connection';
+import { lockPayrollGroups, payrollPeriodsForSchedule } from './payroll-batch-groups';
 
 /**
  * تاريخ بدء تطبيق قفل اليوم التشغيلي في هذه النسخة.
@@ -885,7 +886,69 @@ export async function getGroupCallTimeManagement(params: {
   const departureGroupIds = new Set(departureRecords.map(record => record.groupId));
   return { groups: result, closingRecords, departureRecords, tolanClosingRecords,
     canSave: canWriteDay && result.some(group => !group.eventAt),
-    canSaveDepartures: canWriteDay && isGroupTimingCenter(center) && visibleGroups.some(group => !departureGroupIds.has(group.id)) };
+    canSaveDepartures: canWriteDay && isGroupTimingCenter(center) && visibleGroups.some(group => !departureGroupIds.has(group.id)),
+    ...(params.actorRole === 'super_admin' ? { canEditSavedTimes: canWriteDay } : {}) };
+}
+
+/** Correct only a saved group call; other final operational records remain immutable. */
+export async function updateGroupCallTime(params: {
+  workDate: string; costCenterId: number; groupId: number; time: string; expectedEventAt: string;
+  actorUserId: number; actorRole: string;
+}) {
+  if (params.actorRole !== 'super_admin') {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'تعديل وقت الاستدعاء متاح للسوبر أدمن فقط' });
+  }
+  const workDate = validateGroupCallDate(params.workDate);
+  if (workDate < OPERATIONAL_DAY_CONTROL_START_DATE || workDate > getCurrentWorkDate()) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'لا يمكن التعديل خارج نطاق الأيام التشغيلية المتاحة' });
+  }
+  if (!Number.isSafeInteger(params.groupId) || params.groupId <= 0
+      || !Number.isSafeInteger(params.costCenterId) || params.costCenterId <= 0
+      || !/^([01]\d|2[0-3]):[0-5]\d$/.test(params.time)
+      || !/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/.test(params.expectedEventAt)) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'بيانات تعديل وقت الاستدعاء غير صحيحة' });
+  }
+  const eventAt = resolveOperationalEventAt(workDate, params.time);
+  const expectedEventAt = params.expectedEventAt.replace('T', ' ');
+  const db = await getDb();
+  if (!db) throw new Error('Database not available');
+  return db.transaction(async tx => {
+    // Payroll creation/deletion uses this same group-first lock. Acquire it before
+    // any consistent read so a waited-on payroll commit is visible to the check.
+    const lockedIds = await lockPayrollGroups(tx, [params.groupId]);
+    if (!lockedIds.includes(params.groupId)) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'المجموعة المحددة غير موجودة' });
+    }
+    const { groups: visibleGroups } = await getScopedCallGroups(params.costCenterId, params.actorUserId, params.actorRole, tx);
+    if (!visibleGroups.some(group => group.id === params.groupId)) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'المجموعة غير متاحة أو لا تتبع المركز المحدد' });
+    }
+    const [record] = await tx.select({ id: operationalDayEvents.id, eventAt: operationalDayEvents.eventAt,
+      actorUserId: operationalDayEvents.actorUserId }).from(operationalDayEvents).where(and(
+      eq(operationalDayEvents.workDate, workDate), eq(operationalDayEvents.costCenterId, params.costCenterId),
+      eq(operationalDayEvents.groupId, params.groupId), eq(operationalDayEvents.eventType, 'group_called'),
+    )).for('update');
+    if (!record?.eventAt) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'لا يوجد وقت استدعاء محفوظ لهذه المجموعة في اليوم المحدد' });
+    }
+    if (record.eventAt.replace('T', ' ') !== expectedEventAt) {
+      throw new TRPCError({ code: 'CONFLICT', message: 'تم تغيير وقت الاستدعاء أثناء عملك. حدّث الصفحة ثم أعد المحاولة' });
+    }
+    const periods = await payrollPeriodsForSchedule(tx, params.groupId, workDate);
+    if (periods.some(period => period.periodStart <= workDate && period.periodEnd >= workDate)) {
+      throw new TRPCError({ code: 'CONFLICT', message: 'لا يمكن تعديل وقت الاستدعاء لوجود دفعة رواتب تشمل المجموعة في هذا اليوم التشغيلي' });
+    }
+    if (record.eventAt.replace('T', ' ') === eventAt) return { success: true, eventAt, unchanged: true };
+    await tx.update(operationalDayEvents).set({ eventAt }).where(eq(operationalDayEvents.id, record.id));
+    await tx.insert(auditLog).values({
+      userId: params.actorUserId, action: 'UPDATE_GROUP_CALL_TIME', tableName: 'operational_day_events', recordId: record.id,
+      oldValues: JSON.stringify({ workDate, costCenterId: params.costCenterId, groupId: params.groupId,
+        eventAt: record.eventAt, actorUserId: record.actorUserId }),
+      newValues: JSON.stringify({ workDate, costCenterId: params.costCenterId, groupId: params.groupId,
+        eventAt, actorUserId: record.actorUserId }),
+    });
+    return { success: true, eventAt, unchanged: false };
+  });
 }
 
 export async function recordGroupCalls(params: GroupOperationalTimeInput) {

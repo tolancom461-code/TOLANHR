@@ -53,6 +53,15 @@ export const restaurantsRouter = router({
         ...input, actorUserId: ctx.user.id, actorRole: String(ctx.user.role),
       })),
 
+    updateGroupCallTime: adminProcedure
+      .input(z.object({ workDate: callDate, costCenterId: z.number().int().positive(),
+        groupId: z.number().int().positive(), time: callTime,
+        expectedEventAt: z.string().regex(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/),
+      }).strict())
+      .mutation(({ input, ctx }) => db.updateGroupCallTime({
+        ...input, actorUserId: ctx.user.id, actorRole: String(ctx.user.role),
+      })),
+
     recordGroupDepartures: protectedProcedure
       .input(groupOperationalTimesInput)
       .use(requireRole('supervisor_tolan', 'supervisor_malqa', 'restaurant_operations'))

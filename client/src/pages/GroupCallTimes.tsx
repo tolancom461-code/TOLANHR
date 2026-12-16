@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Archive, Check, ChevronsUpDown, Clock, LockKeyhole, RefreshCw, Save, Users } from 'lucide-react';
+import { Archive, Check, ChevronsUpDown, Clock, LockKeyhole, Pencil, RefreshCw, Save, Users } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/_core/hooks/useAuth';
 import { useLanguage } from '@/contexts/LanguageContext';
@@ -16,11 +16,13 @@ import { Command, CommandGroup, CommandItem, CommandList } from '@/components/ui
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { attendanceTimeInput } from '@shared/attendance-time';
 import { getGroupCallRoleCenter, isGroupCallCenterAllowed } from '@shared/groupCallCenterScope';
 import { GroupDepartureTimesEditor } from '@/components/GroupDepartureTimesEditor';
 
 type CallGroup = { id: number; name: string; callTime: string | null; eventAt: string | null; actorName: string | null };
+type SavedCallEdit = { workDate: string; costCenterId: number; groupId: number; groupName: string; expectedEventAt: string; time: string };
 const tolanClosingTypes = ['rides_closed', 'main_gate_closed'] as const;
 type TolanClosingType = typeof tolanClosingTypes[number];
 const scopedRoles = new Set(['supervisor_tolan', 'supervisor_malqa', 'restaurant_operations']);
@@ -71,6 +73,7 @@ export default function GroupCallTimes() {
   const [selectedGroupId, setSelectedGroupId] = useState('all');
   const [groupPickerOpen, setGroupPickerOpen] = useState(false);
   const [exceptions, setExceptions] = useState<Record<number, string>>({});
+  const [editingCall, setEditingCall] = useState<SavedCallEdit | null>(null);
   const [archiveStart, setArchiveStart] = useState('');
   const [archiveEnd, setArchiveEnd] = useState('');
   const operationalDay = trpc.restaurants.currentWorkDate.useQuery();
@@ -125,6 +128,7 @@ export default function GroupCallTimes() {
     setExceptions({});
     setSelectedGroupId('all');
     setGroupPickerOpen(false);
+    setEditingCall(null);
   }, [workDate, costCenterId]);
 
   const management = trpc.restaurants.groupCallTimeManagement.useQuery(
@@ -141,6 +145,8 @@ export default function GroupCallTimes() {
   const unsavedIds = new Set(unsavedGroups.map(group => group.id));
   const selectedGroup = groups.find(group => String(group.id) === selectedGroupId);
   const canSave = !!management.data?.canSave;
+  const canEditSavedTimes = userRole === 'super_admin' && !!management.data?.canEditSavedTimes;
+  const savedCallTimeLabel = canEditSavedTimes ? copy.callTimeSaved : copy.finalSaved;
   const hasInvalidException = unsavedGroups.some(group => exceptions[group.id] !== undefined && !validTime(exceptions[group.id]));
   const resolvedTime = (group: CallGroup) => group.callTime || (exceptions[group.id] ?? commonTime);
   const exceptionCount = unsavedGroups.filter(group => exceptions[group.id] !== undefined && exceptions[group.id] !== commonTime).length;
@@ -162,6 +168,26 @@ export default function GroupCallTimes() {
       // Preserve the remaining draft if another session has already saved a group.
       await Promise.all([
         utils.restaurants.groupCallTimeManagement.invalidate(),
+        utils.restaurants.groupCallHistory.invalidate(),
+      ]);
+    },
+  });
+  const updateCall = trpc.restaurants.updateGroupCallTime.useMutation({
+    onSuccess: async (_result, input) => {
+      toast.success(copy.callTimeUpdated);
+      setEditingCall(null);
+      await Promise.all([
+        utils.restaurants.groupCallTimeManagement.invalidate({ workDate: input.workDate, costCenterId: input.costCenterId }),
+        utils.restaurants.groupCallHistory.invalidate(),
+        utils.restaurants.operationalRecords.invalidate({ workDate: input.workDate, costCenterId: input.costCenterId }),
+        utils.restaurants.operationalRecordsReport.invalidate(),
+      ]);
+    },
+    onError: async (error, input) => {
+      toast.error(errorMessage(error.message, copy.updateCallTimeError));
+      if (error.data?.code === 'CONFLICT') setEditingCall(null);
+      await Promise.all([
+        utils.restaurants.groupCallTimeManagement.invalidate({ workDate: input.workDate, costCenterId: input.costCenterId }),
         utils.restaurants.groupCallHistory.invalidate(),
       ]);
     },
@@ -218,7 +244,7 @@ export default function GroupCallTimes() {
       ]);
     },
   });
-  const contextSaving = save.isPending || saveClosing.isPending || saveDepartures.isPending || saveTolanClosing.isPending;
+  const contextSaving = save.isPending || updateCall.isPending || saveClosing.isPending || saveDepartures.isPending || saveTolanClosing.isPending;
   const editingDisabled = contextSaving || management.isFetching || !canSave;
   const closingEditingDisabled = contextSaving || management.isFetching || !contextReady
     || !management.data || management.isError || !canRecordClosingTime || !!closingRecord;
@@ -237,13 +263,25 @@ export default function GroupCallTimes() {
   };
   const handleSave = () => {
     if (!contextReady || editingDisabled || !validTime(commonTime) || hasInvalidException || !unsavedGroups.length) return;
-    if (!window.confirm(interpolate(copy.confirmCalls, { count: unsavedGroups.length, date: workDate }))) return;
+    if (!window.confirm(interpolate(canEditSavedTimes ? copy.confirmCallsAdmin : copy.confirmCalls, { count: unsavedGroups.length, date: workDate }))) return;
     save.mutate({
       workDate, costCenterId: selectedCenterId, groupIds: unsavedGroups.map(group => group.id), time: commonTime,
       exceptions: Object.entries(exceptions)
         .filter(([id, time]) => unsavedIds.has(Number(id)) && time !== commonTime)
         .map(([groupId, time]) => ({ groupId: Number(groupId), time })),
     });
+  };
+  const openCallEdit = (group: CallGroup) => {
+    if (!canEditSavedTimes || !group.eventAt || contextSaving || management.isFetching || management.isError) return;
+    updateCall.reset();
+    setEditingCall({ workDate, costCenterId: selectedCenterId, groupId: group.id, groupName: group.name,
+      expectedEventAt: group.eventAt, time: group.callTime || attendanceTimeInput(group.eventAt) });
+  };
+  const handleUpdateCallTime = () => {
+    if (!editingCall || !canEditSavedTimes || contextSaving || management.isFetching || management.isError
+      || editingCall.workDate !== workDate || editingCall.costCenterId !== selectedCenterId || !validTime(editingCall.time)) return;
+    updateCall.mutate({ workDate: editingCall.workDate, costCenterId: editingCall.costCenterId,
+      groupId: editingCall.groupId, time: editingCall.time, expectedEventAt: editingCall.expectedEventAt });
   };
 
   return <div className="mx-auto max-w-5xl space-y-6" dir={direction}>
@@ -296,7 +334,7 @@ export default function GroupCallTimes() {
                         <CommandItem value="all" onSelect={() => { setSelectedGroupId('all'); setGroupPickerOpen(false); }} className="justify-between"><span className="flex items-center gap-2"><Check className={`h-4 w-4 ${selectedGroupId === 'all' ? 'opacity-100' : 'opacity-0'}`} />{copy.allGroups}</span><span className="text-xs text-muted-foreground">{unsavedGroups.length === 0 ? copy.timesSaved : timeLabel(commonTime)}</span></CommandItem>
                         {groups.map(group => <CommandItem key={group.id} value={String(group.id)} onSelect={() => { setSelectedGroupId(String(group.id)); setGroupPickerOpen(false); }} className="justify-between gap-3 py-3">
                           <span className="flex min-w-0 items-center gap-2"><Check className={`h-4 w-4 shrink-0 ${selectedGroupId === String(group.id) ? 'opacity-100' : 'opacity-0'}`} /><span className="truncate">{displayName(group.name)}</span></span>
-                          <span className="flex shrink-0 items-center gap-2 text-xs">{group.eventAt ? <LockKeyhole aria-label={copy.finalSaved} className="h-3.5 w-3.5 text-muted-foreground" /> : exceptions[group.id] !== undefined && exceptions[group.id] !== commonTime ? <span className="text-amber-600">{copy.exception}</span> : null}<span className="rounded bg-muted px-2 py-1">{timeLabel(resolvedTime(group))}</span></span>
+                          <span className="flex shrink-0 items-center gap-2 text-xs">{group.eventAt ? canEditSavedTimes ? <Check aria-label={savedCallTimeLabel} className="h-3.5 w-3.5 text-muted-foreground" /> : <LockKeyhole aria-label={savedCallTimeLabel} className="h-3.5 w-3.5 text-muted-foreground" /> : exceptions[group.id] !== undefined && exceptions[group.id] !== commonTime ? <span className="text-amber-600">{copy.exception}</span> : null}<span className="rounded bg-muted px-2 py-1">{timeLabel(resolvedTime(group))}</span></span>
                         </CommandItem>)}
                       </CommandGroup></CommandList></Command>
                     </PopoverContent>
@@ -307,14 +345,15 @@ export default function GroupCallTimes() {
                 <h2 id="exception-heading" className="mb-3 text-sm font-semibold">{interpolate(copy.specialTime, { group: displayName(selectedGroup.name) })}</h2>
                 <div className="flex flex-wrap items-end gap-4"><div className="w-full space-y-2 sm:w-60"><Label htmlFor="group-exception-time">{copy.groupCallTime}</Label><CallTimePicker id="group-exception-time" value={resolvedTime(selectedGroup)} disabled={!!selectedGroup.eventAt || editingDisabled} onValueChange={value => setExceptions(previous => ({ ...previous, [selectedGroup.id]: value }))} /></div>
                   {!selectedGroup.eventAt && <Button variant="ghost" disabled={editingDisabled || exceptions[selectedGroup.id] === undefined} onClick={() => setExceptions(previous => { const next = { ...previous }; delete next[selectedGroup.id]; return next; })}>{copy.useCommonTime}</Button>}
+                  {!!selectedGroup.eventAt && canEditSavedTimes && <Button variant="outline" disabled={contextSaving || management.isFetching || management.isError} onClick={() => openCallEdit(selectedGroup)}><Pencil className="h-4 w-4" />{copy.editSavedCallTime}</Button>}
                 </div>
-                {selectedGroup.eventAt ? <p className="mt-3 flex items-center gap-1 text-xs text-muted-foreground"><LockKeyhole className="h-3.5 w-3.5" />{copy.finalSaved} — {copy.recordedBy}: {displayName(selectedGroup.actorName || '-')}</p> : <p className="mt-3 text-xs text-muted-foreground">{copy.onlyGroupChanges}</p>}
+                {selectedGroup.eventAt ? <><p className="mt-3 flex items-center gap-1 text-xs text-muted-foreground">{canEditSavedTimes ? <Check className="h-3.5 w-3.5" /> : <LockKeyhole className="h-3.5 w-3.5" />}{savedCallTimeLabel} — {copy.recordedBy}: {displayName(selectedGroup.actorName || '-')}</p>{canEditSavedTimes && <p className="mt-2 text-xs text-muted-foreground">{copy.editCallNoPayrollHint}</p>}</> : <p className="mt-3 text-xs text-muted-foreground">{copy.onlyGroupChanges}</p>}
               </section>}
               <div className="flex flex-wrap items-center justify-between gap-4 border-t pt-4">
                 <p className="text-xs leading-6 text-muted-foreground">{savedCount > 0 && `${interpolate(copy.savedGroupsCount, { count: savedCount })} · `}{interpolate(copy.unsavedGroupsCount, { count: unsavedGroups.length })}{exceptionCount > 0 && ` · ${interpolate(copy.exceptionCount, { count: exceptionCount })}`}</p>
                 <Button onClick={handleSave} disabled={editingDisabled || !validTime(commonTime) || hasInvalidException || !unsavedGroups.length}><Save className="h-4 w-4" />{save.isPending ? copy.saving : copy.saveCalls}</Button>
               </div>
-              {!canSave && <p className="text-xs text-muted-foreground">{unsavedGroups.length === 0 ? copy.allTimesFinal : copy.callsReadOnly}</p>}
+              {!canSave && <p className="text-xs text-muted-foreground">{unsavedGroups.length === 0 ? canEditSavedTimes ? copy.allCallTimesSavedAdmin : copy.allTimesFinal : copy.callsReadOnly}</p>}
             </CardContent>
           </Card>}
         {contextReady && closingType && management.data && groups.length > 0 && <GroupDepartureTimesEditor
@@ -372,5 +411,28 @@ export default function GroupCallTimes() {
       </TabsContent>}
     </Tabs>
     </div>
+    <Dialog open={!!editingCall && userRole === 'super_admin'} onOpenChange={open => { if (!open && !updateCall.isPending) setEditingCall(null); }}>
+      <DialogContent dir={direction} showCloseButton={!updateCall.isPending}
+        onInteractOutside={event => { if (updateCall.isPending) event.preventDefault(); }}
+        onEscapeKeyDown={event => { if (updateCall.isPending) event.preventDefault(); }}>
+        <DialogHeader>
+          <DialogTitle>{copy.editSavedCallTime}</DialogTitle>
+          <DialogDescription>{editingCall && interpolate(copy.editCallDetails, { group: displayName(editingCall.groupName), date: editingCall.workDate })}</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <Label htmlFor="edit-saved-call-time">{copy.groupCallTime}</Label>
+          <CallTimePicker id="edit-saved-call-time" value={editingCall?.time || ''} disabled={updateCall.isPending}
+            onValueChange={time => setEditingCall(previous => previous ? { ...previous, time } : previous)} />
+          <p className="text-xs leading-6 text-muted-foreground">{copy.editCallNoPayrollHint}</p>
+          {updateCall.error && <p role="alert" className="text-sm text-destructive">{errorMessage(updateCall.error.message, copy.updateCallTimeError)}</p>}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" disabled={updateCall.isPending} onClick={() => setEditingCall(null)}>{copy.cancelEdit}</Button>
+          <Button disabled={contextSaving || management.isFetching || management.isError || !canEditSavedTimes
+            || !editingCall || !validTime(editingCall.time) || editingCall.time === attendanceTimeInput(editingCall.expectedEventAt)}
+            onClick={handleUpdateCallTime}><Save className="h-4 w-4" />{updateCall.isPending ? copy.saving : copy.saveCallTimeChange}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   </div>;
 }
