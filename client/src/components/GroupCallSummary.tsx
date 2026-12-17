@@ -11,6 +11,21 @@ const brands = {
   malqa: { ink: '#a2242b', accent: '#507716', shade: '#f5f5f4', rule: '#95c749' },
 };
 
+function groupCallCategories(brand: GroupCallRoleCenter, rows: Row[]) {
+  if (brand !== 'tolan') return [];
+  const counts = new Map<string, number>([['ألعاب', 0], ['بنات', 0], ['سودانيين', 0], ['نظافة', 0]]);
+  for (const row of rows) {
+    const name = row.name.replace(/[أإآ]/g, 'ا').replace(/[ـ\u064b-\u065f]/g, '');
+    // Count "فاست نظافة بنات" only under cleaning.
+    const category = /نظاف[ةه]/.test(name) ? 'نظافة'
+      : name.includes('العاب') ? 'ألعاب'
+      : name.includes('بنات') ? 'بنات'
+      : name.includes('سوداني') ? 'سودانيين' : 'أخرى';
+    counts.set(category, (counts.get(category) ?? 0) + row.count);
+  }
+  return Array.from(counts, ([name, count]) => ({ name, count }));
+}
+
 function clock(value: string | null) {
   if (!value) return '—';
   const [h, m] = value.split(':');
@@ -25,7 +40,10 @@ export async function summaryImage(brand: GroupCallRoleCenter, date: string, row
   const palette = brands[brand];
   const canvas = document.createElement('canvas');
   const rowHeight = 48;
-  const bottom = 220 + rows.length * rowHeight;
+  const tableEnd = 220 + rows.length * rowHeight;
+  const stripTop = tableEnd + 20;
+  const categories = groupCallCategories(brand, rows);
+  const bottom = categories.length ? stripTop + 58 : tableEnd;
   const height = bottom + 118;
   const scale = Math.min(2, 8192 / height);
   canvas.width = Math.ceil(1200 * scale);
@@ -69,7 +87,23 @@ export async function summaryImage(brand: GroupCallRoleCenter, date: string, row
     rect(32, y + rowHeight - 1, 1136, 1, grid);
     total += row.count;
   });
-  for (const x of [32, 336, 644, 1167]) rect(x, 165, 1, bottom - 165, grid);
+  for (const x of [32, 336, 644, 1167]) rect(x, 165, 1, tableEnd - 165, grid);
+
+  categories.forEach(({ name, count }, index) => {
+    const cellWidth = 1136 / categories.length;
+    const right = 1168 - index * cellWidth;
+    const left = Math.round(right - cellWidth);
+    const width = Math.round(right) - left;
+    rect(left, stripTop, width, 58, palette.ink);
+    rect(left + 1, stripTop + 1, width - (index ? 1 : 2), 56, palette.shade);
+    const number = '(' + count + ')';
+    ctx.font = '700 25px Arial, sans-serif';
+    const numberWidth = ctx.measureText(number).width;
+    const nameWidth = Math.min(ctx.measureText(name).width, cellWidth - numberWidth - 34);
+    const center = right - cellWidth / 2;
+    label(name, center + (numberWidth + 10) / 2, stripTop + 29, nameWidth, 25, palette.ink, true);
+    label(number, center - (nameWidth + 10) / 2, stripTop + 29, numberWidth, 25, palette.accent, true);
+  });
   label('إجمالي العمال', 676, bottom + 51, 180, 24, palette.ink, true);
   label(String(total), 490, bottom + 51, 145, 31, palette.accent, true);
   for (const offset of [18, 23, 82]) rect(414, bottom + offset, 152, 2, '#212121');
@@ -119,7 +153,11 @@ export function GroupCallSummary({ workDate, costCenterId, brand }: {
     <table className="sr-only" dir="rtl" lang="ar">
       <thead><tr><th>المجموعة</th><th>عدد الحاضرين</th><th>وقت الاستدعاء</th></tr></thead>
       <tbody>{rows.map(row => <tr key={row.id}><td>{row.name}</td><td>{row.count}</td><td>{clock(row.callTime)}</td></tr>)}</tbody>
-      <tfoot><tr><th>إجمالي العمال</th><td>{rows.reduce((sum, row) => sum + row.count, 0)}</td><td /></tr></tfoot>
+      <tfoot>
+        {groupCallCategories(brand, rows).map(({ name, count }) =>
+          <tr key={name}><th>{name}</th><td>{count}</td><td /></tr>)}
+        <tr><th>إجمالي العمال</th><td>{rows.reduce((sum, row) => sum + row.count, 0)}</td><td /></tr>
+      </tfoot>
     </table>
   </div>;
 }
