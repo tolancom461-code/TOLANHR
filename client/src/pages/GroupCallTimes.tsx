@@ -20,6 +20,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { attendanceTimeInput } from '@shared/attendance-time';
 import { getGroupCallRoleCenter, isGroupCallCenterAllowed } from '@shared/groupCallCenterScope';
 import { GroupDepartureTimesEditor } from '@/components/GroupDepartureTimesEditor';
+import { GroupCallSummary } from '@/components/GroupCallSummary';
 
 type CallGroup = { id: number; name: string; callTime: string | null; eventAt: string | null; actorName: string | null };
 type SavedCallEdit = { workDate: string; costCenterId: number; groupId: number; groupName: string; expectedEventAt: string; time: string };
@@ -64,7 +65,8 @@ export default function GroupCallTimes() {
   const roleCenterLabel = roleCenter === 'tolan' ? copy.tolan : copy.malqa;
   const canViewArchive = userRole === 'admin_affairs' || userRole === 'super_admin';
   const [tab, setTab] = useState('manage');
-  const activeTab = canViewArchive ? tab : 'manage';
+  const canViewSummary = canViewArchive || !!roleCenter;
+  const activeTab = tab === 'summary' && canViewSummary ? tab : canViewArchive ? tab : 'manage';
   const [workDate, setWorkDate] = useState('');
   const [costCenterId, setCostCenterId] = useState('');
   const [commonTime, setCommonTime] = useState('');
@@ -312,7 +314,11 @@ export default function GroupCallTimes() {
 
     <div id="call-center-content" role={roleCenter ? 'tabpanel' : undefined} aria-labelledby={roleCenter ? 'call-center-tab' : undefined}>
     <Tabs dir={direction} value={activeTab} onValueChange={setTab}>
-      <TabsList><TabsTrigger value="manage"><Clock />{copy.manage}</TabsTrigger>{canViewArchive && <TabsTrigger value="archive"><Archive />{copy.archive}</TabsTrigger>}</TabsList>
+      <TabsList className="max-w-full h-auto flex-wrap">
+        <TabsTrigger value="manage"><Clock />{copy.manage}</TabsTrigger>
+        {canViewArchive && <TabsTrigger value="archive"><Archive />{copy.archive}</TabsTrigger>}
+        {canViewSummary && <TabsTrigger value="summary"><Users />{copy.summary}</TabsTrigger>}
+      </TabsList>
       <TabsContent value="manage" className="mt-4 space-y-4">
         {!selectedCenterId ? <Card><CardContent className="py-10 text-center text-muted-foreground">{roleCenter ? interpolate(copy.noCenterGroups, { center: roleCenterLabel }) : copy.selectCenterGroups}</CardContent></Card>
           : !dateAllowed ? null
@@ -408,6 +414,11 @@ export default function GroupCallTimes() {
             {history.isLoading ? <TableRow><TableCell colSpan={4} className="py-8 text-center text-muted-foreground">{copy.loadingArchive}</TableCell></TableRow> : (history.data || []).map(record => <TableRow key={record.id}><TableCell>{record.workDate}</TableCell><TableCell>{displayName(record.groupName || '-')}</TableCell><TableCell className="font-medium">{timeLabel(attendanceTimeInput(record.eventAt))}</TableCell><TableCell>{displayName(record.actorName || '-')}</TableCell></TableRow>)}
             {!history.isLoading && !history.data?.length && <TableRow><TableCell colSpan={4} className="py-8 text-center text-muted-foreground">{copy.noArchive}</TableCell></TableRow>}
           </TableBody></Table></CardContent></Card>}
+      </TabsContent>}
+      {canViewSummary && <TabsContent value="summary" className="mt-4">
+        {!closingType ? <p className="py-6 text-center text-muted-foreground">{copy.summaryCenter}</p>
+          : contextReady && activeTab === 'summary' && <GroupCallSummary key={`${user?.id}-${selectedCenterId}-${workDate}`}
+              workDate={workDate} costCenterId={selectedCenterId} brand={closingType === 'games_closed' ? 'tolan' : 'malqa'} />}
       </TabsContent>}
     </Tabs>
     </div>

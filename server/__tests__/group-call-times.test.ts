@@ -16,6 +16,7 @@ const fixture = vi.hoisted(() => {
     auditTable: null as unknown,
   };
   const db: any = {
+    $client: { promise: () => ({}) },
     select: vi.fn((projection: any) => {
       const observation: { table?: unknown; where?: unknown; lock?: string } = {};
       state.queries.push(observation);
@@ -64,6 +65,7 @@ const fixture = vi.hoisted(() => {
     management: vi.fn(), record: vi.fn(), departures: vi.fn(), closing: vi.fn(), history: vi.fn() };
 });
 
+vi.mock('../live-attendance/mysql-store', () => ({ readPresentWorkerIds: vi.fn(async () => [1, 2, 3, 4, 5]) }));
 vi.mock('../db/connection', () => ({ getDb: vi.fn(async () => fixture.db) }));
 vi.mock('../attendance-logic', () => ({ getAdministrativeWorkDate: () => '2026-12-09' }));
 vi.mock('../db', () => ({ getGroupCallTimeManagement: fixture.management, recordGroupCalls: fixture.record,
@@ -71,7 +73,7 @@ vi.mock('../db', () => ({ getGroupCallTimeManagement: fixture.management, record
 vi.mock('../notifications', () => ({ sendNotification: vi.fn() }));
 
 import { auditLog, groups, operationalDayEvents } from '../../drizzle/schema';
-import { createFinalOperationalRecord, getGroupCallTimeManagement, getGroupCallHistory, recordGroupCalls,
+import { getGroupCallSummary, createFinalOperationalRecord, getGroupCallTimeManagement, getGroupCallHistory, recordGroupCalls,
   recordGroupDepartures, recordTolanClosingTime } from '../db/operational-days';
 import { restaurantsRouter } from '../routers/restaurants';
 import { router } from '../_core/trpc';
@@ -109,6 +111,36 @@ beforeEach(() => {
   fixture.departures.mockResolvedValue({ savedCount: 2, existingCount: 0 });
   fixture.closing.mockResolvedValue({ id: 1 });
   fixture.history.mockResolvedValue([]);
+});
+
+describe('group call summary', () => {
+  it('counts workers once using destination, daily assignment, dated source or official group', async () => {
+    scopedRows([{ id: 11, at: '2026-12-10 01:09:00' }]);
+    fixture.state.queue.push([
+      { workerId: 1, official: 11, destination: 99 },
+      { workerId: 2, official: 99, destination: 11, assigned: 99 },
+      { workerId: 2, official: 99, destination: 11 },
+      { workerId: 3, official: 11, assigned: 12 },
+      { workerId: 4, official: 99, source: 11 },
+      { workerId: 5, official: 12 },
+    ]);
+    expect(await getGroupCallSummary(input)).toEqual([
+      { ...groupRows[0], callTime: '01:09', count: 2 },
+      { ...groupRows[1], callTime: null, count: 2 },
+    ]);
+    expect(fixture.state.writes).toEqual([]);
+  });
+
+  it('retains zero attendance and excludes other groups', async () => {
+    scopedRows([], true);
+    fixture.state.queue.push([{ workerId: 1, official: 11, destination: 12 }]);
+    expect(await getGroupCallSummary(input)).toEqual([{ ...groupRows[0], callTime: null, count: 0 }]);
+  });
+
+  it('rejects a Tolan supervisor requesting Malqa', async () => {
+    scopedRows([], false, { id: 1, code: 'CC06', name: 'الملقا' });
+    await expect(getGroupCallSummary(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
 });
 
 describe('group call time management data', () => {

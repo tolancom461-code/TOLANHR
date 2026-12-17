@@ -816,6 +816,47 @@ async function getScopedCallGroups(costCenterId: number, actorUserId: number, ac
   return { center, groups: await (lock ? query.for('update') : query) as Array<{ id: number; name: string }> };
 }
 
+export async function getGroupCallSummary(params: {
+  workDate: string; costCenterId: number; actorUserId: number; actorRole: string;
+}) {
+  const { actorRole, actorUserId, costCenterId } = params;
+  if (!['super_admin', 'admin_affairs', 'supervisor_tolan', 'supervisor_malqa'].includes(actorRole)) {
+    throw new TRPCError({ code: 'FORBIDDEN' });
+  }
+  const workDate = validateGroupCallDate(params.workDate);
+  if (workDate < OPERATIONAL_DAY_CONTROL_START_DATE || workDate > getCurrentWorkDate()) {
+    throw new TRPCError({ code: 'BAD_REQUEST' });
+  }
+  const db = await getDb();
+  if (!db) throw new Error('Database not available');
+  const { center, groups: visible } = await getScopedCallGroups(costCenterId, actorUserId, actorRole, db);
+  if (!isGroupTimingCenter(center)) throw new TRPCError({ code: 'BAD_REQUEST' });
+  if (!visible.length) return [];
+  const { readPresentWorkerIds } = await import('../live-attendance/mysql-store');
+  const present = await readPresentWorkerIds(db.$client.promise(), workDate);
+  const calls = await db.select({ id: operationalDayEvents.groupId, at: operationalDayEvents.eventAt })
+    .from(operationalDayEvents).where(and(
+      eq(operationalDayEvents.workDate, workDate), eq(operationalDayEvents.costCenterId, costCenterId),
+      eq(operationalDayEvents.eventType, 'group_called'), inArray(operationalDayEvents.groupId, visible.map(g => g.id)),
+    ));
+  const times = new Map(calls.map(row => [row.id, groupCallTime(row.at)]));
+  // Resolve the destination before filtering by center, so incoming workers are included.
+  const assignments = present.length ? await db.select({
+    workerId: workers.id, official: workers.groupId, source: dailyWorkAssignments.sourceGroupId,
+    assigned: dailyWorkAssignments.operationalGroupId, destination: operationalTransferRequests.toGroupId,
+  }).from(workers)
+    .leftJoin(dailyWorkAssignments, and(eq(dailyWorkAssignments.workerId, workers.id), eq(dailyWorkAssignments.workDate, workDate)))
+    .leftJoin(operationalTransferRequests, and(eq(operationalTransferRequests.workerId, workers.id),
+      eq(operationalTransferRequests.workDate, workDate), inArray(operationalTransferRequests.status, ['approved', 'completed'])))
+    .where(inArray(workers.id, present)) : [];
+  const byWorker = new Map(assignments.map(row => [row.workerId, row.destination ?? row.assigned ?? row.source ?? row.official]));
+  const counts = new Map<number, number>();
+  for (const id of Array.from(byWorker.values())) {
+    if (id != null) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return visible.map(group => ({ ...group, callTime: times.get(group.id) ?? null, count: counts.get(group.id) ?? 0 }));
+}
+
 export async function getGroupCallTimeManagement(params: {
   workDate: string; costCenterId: number; actorUserId: number; actorRole: string;
 }) {

@@ -49,6 +49,32 @@ export function liveMovementSql(directoryAvailable: boolean) {
     ORDER BY s.event_time_utc,s.id LIMIT ${MAX_MOVEMENTS + 1}`;
 }
 
+// The call summary only needs identities. Do not load wages or worker profiles.
+export async function readPresentWorkerIds(pool: Pool, date: string) {
+  const database = process.env.ATTENDANCE_SOURCE_DB_CONFIRMED_NAME;
+  if (!database || !/^[A-Za-z0-9_]+$/.test(database)) throw new LiveAttendanceError('LIVE_ATTENDANCE_SCHEMA_NOT_READY');
+  await createMysqlAttendanceSourceInboxStore(pool, database).assertReady();
+  const connection = await pool.getConnection();
+  try {
+    const [[info]] = await connection.query<RowDataPacket[]>(`SELECT DATABASE() AS db,
+      EXISTS(SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()
+        AND TABLE_NAME='attendance_biometric_worker_links' AND TABLE_TYPE='BASE TABLE') AS directory`);
+    if (info.db !== database) throw new LiveAttendanceError('LIVE_ATTENDANCE_DATABASE_MISMATCH');
+    await connection.query("SET SESSION time_zone = '+00:00'");
+    const stream = process.env.BIOMETRIC_SOURCE_STREAM_ID;
+    const bounds = getAdministrativeDayRange(date);
+    const [rows] = await connection.execute<RowDataPacket[]>(liveMovementSql(Boolean(Number(info.directory))),
+      [stream == null ? null : reviewId(stream), sqlUtc(bounds.start), sqlUtc(bounds.endExclusive)]);
+    if (rows.length > MAX_MOVEMENTS) throw new LiveAttendanceError('LIVE_ATTENDANCE_LIMIT_EXCEEDED');
+    return Array.from(new Set(rows.map(row => Number(row.resolved_worker_id)).filter(id => id > 0)));
+  } finally {
+    connection.release();
+  }
+}
+
+// Source timestamps are true UTC; legacy attendance SQL uses a different codec.
+const sqlUtc = (value: Date) => value.toISOString().replace('T', ' ').replace('Z', '').padEnd(26, '0');
+
 export function createMysqlLiveAttendanceStore(pool: Pool, expectedDatabase: string, configuredStream: string | null): LiveAttendanceStore {
   if (!/^[A-Za-z0-9_]+$/.test(expectedDatabase)) throw new LiveAttendanceError('LIVE_ATTENDANCE_SCHEMA_NOT_READY');
   const streamId = configuredStream === null ? null : reviewId(configuredStream);
@@ -57,8 +83,6 @@ export function createMysqlLiveAttendanceStore(pool: Pool, expectedDatabase: str
     async read(value) {
       const date = liveAttendanceDate(value);
       const bounds = getAdministrativeDayRange(date);
-      // Source timestamps are true UTC; legacy attendance SQL uses a different codec.
-      const sqlUtc = (value: Date) => value.toISOString().replace('T', ' ').replace('Z', '').padEnd(26, '0');
       let connection: PoolConnection | undefined;
       let transaction = false;
       try {

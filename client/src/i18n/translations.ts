@@ -280,6 +280,8 @@ export const translations = {
     },
     // صفحة إدارة المطاعم
     groupCallTimesPage: {
+      summary: 'ملخص', downloadSummary: 'تنزيل', summaryError: 'تعذر تجهيز ملخص الحضور. أعد المحاولة.',
+      summaryCenter: 'اختر تولان أو الملقا لعرض الملخص.',
       title: 'إدارة أوقات الاستدعاء',
       subtitle: 'وقت موحد لمجموعاتك، مع تخصيص وقت لمجموعة عند الحاجة.',
       tolan: 'تولان', malqa: 'الملقا', notRecorded: 'غير مسجل', am: 'AM', pm: 'PM',
@@ -839,6 +841,8 @@ export const translations = {
     },
     // Restaurants management page
     groupCallTimesPage: {
+      summary: 'Summary', downloadSummary: 'Download', summaryError: 'Unable to prepare the attendance summary. Try again.',
+      summaryCenter: 'Select Tolan or Al-Malqa to view the summary.',
       title: 'Group Call Times',
       subtitle: 'Set a common time for your groups, with a separate time for a group when needed.',
       tolan: 'Tolan', malqa: 'Al-Malqa', notRecorded: 'Not recorded', am: 'AM', pm: 'PM',
