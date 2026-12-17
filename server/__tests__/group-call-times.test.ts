@@ -131,10 +131,29 @@ describe('group call summary', () => {
     expect(fixture.state.writes).toEqual([]);
   });
 
-  it('retains zero attendance and excludes other groups', async () => {
+  it('omits the source group when its only worker moved outside the supervisor scope', async () => {
     scopedRows([], true);
     fixture.state.queue.push([{ workerId: 1, official: 11, destination: 12 }]);
-    expect(await getGroupCallSummary(input)).toEqual([{ ...groupRows[0], callTime: null, count: 0 }]);
+    expect(await getGroupCallSummary(input)).toEqual([]);
+  });
+
+  it.each([
+    ['supervisor_tolan', 'CC01', 'تولان'],
+    ['supervisor_malqa', 'CC06', 'الملقا'],
+  ])('only returns assigned groups for %s even when another group has attendance', async (actorRole, code, name) => {
+    scopedRows([], true, { id: 1, code, name });
+    fixture.state.queue.push([{ workerId: 1, official: 12 }, { workerId: 2, official: 12, destination: 11 }]);
+    expect(await getGroupCallSummary({ ...input, actorRole })).toEqual([{ ...groupRows[0], callTime: null, count: 1 }]);
+    const query = fixture.state.queries.find(item => item.table === groups)!;
+    const predicate = new MySqlDialect().sqlToQuery(query.where as never);
+    expect(predicate.sql).toContain('`groups`.`id` in (?)');
+    expect(predicate.params).toContain(11);
+  });
+
+  it('omits a zero group even with a saved call time and full center access', async () => {
+    scopedRows([{ id: 12, at: '2026-12-09 15:00:00' }]);
+    fixture.state.queue.push([{ workerId: 1, official: 11 }]);
+    expect(await getGroupCallSummary(input)).toEqual([{ ...groupRows[0], callTime: null, count: 1 }]);
   });
 
   it('rejects a Tolan supervisor requesting Malqa', async () => {

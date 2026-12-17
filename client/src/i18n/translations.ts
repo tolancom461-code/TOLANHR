@@ -282,6 +282,7 @@ export const translations = {
     groupCallTimesPage: {
       summary: 'ملخص', downloadSummary: 'تنزيل', summaryError: 'تعذر تجهيز ملخص الحضور. أعد المحاولة.',
       summaryCenter: 'اختر تولان أو الملقا لعرض الملخص.',
+      emptySummary: 'لا يوجد حضور في المجموعات المتاحة لك لهذا اليوم التشغيلي.',
       title: 'إدارة أوقات الاستدعاء',
       subtitle: 'وقت موحد لمجموعاتك، مع تخصيص وقت لمجموعة عند الحاجة.',
       tolan: 'تولان', malqa: 'الملقا', notRecorded: 'غير مسجل', am: 'AM', pm: 'PM',
@@ -843,6 +844,7 @@ export const translations = {
     groupCallTimesPage: {
       summary: 'Summary', downloadSummary: 'Download', summaryError: 'Unable to prepare the attendance summary. Try again.',
       summaryCenter: 'Select Tolan or Al-Malqa to view the summary.',
+      emptySummary: 'No attendance in your groups for this operational day.',
       title: 'Group Call Times',
       subtitle: 'Set a common time for your groups, with a separate time for a group when needed.',
       tolan: 'Tolan', malqa: 'Al-Malqa', notRecorded: 'Not recorded', am: 'AM', pm: 'PM',

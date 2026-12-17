@@ -11,16 +11,30 @@ const brands = {
   malqa: { ink: '#a2242b', accent: '#507716', shade: '#f5f5f4', rule: '#95c749' },
 };
 
+const tolanOrder = ['ألعاب', 'بنات', 'سودانيين', 'نظافة', 'أخرى'];
+
+function tolanCategory(row: Row) {
+  const name = row.name.replace(/[أإآ]/g, 'ا').replace(/[ـ\u064b-\u065f]/g, '');
+  // Count "فاست نظافة بنات" only under cleaning.
+  return /نظاف[ةه]/.test(name) ? 'نظافة'
+    : name.includes('العاب') ? 'ألعاب'
+    : name.includes('بنات') ? 'بنات'
+    : name.includes('سوداني') ? 'سودانيين' : 'أخرى';
+}
+
+function presentRows(rows: Row[]) {
+  return rows.filter(row => row.count > 0);
+}
+
+function orderTolanRows(rows: Row[]) {
+  return presentRows(rows).sort((a, b) => tolanOrder.indexOf(tolanCategory(a)) - tolanOrder.indexOf(tolanCategory(b)));
+}
+
 function groupCallCategories(brand: GroupCallRoleCenter, rows: Row[]) {
   if (brand !== 'tolan') return [];
-  const counts = new Map<string, number>([['ألعاب', 0], ['بنات', 0], ['سودانيين', 0], ['نظافة', 0]]);
+  const counts = new Map<string, number>();
   for (const row of rows) {
-    const name = row.name.replace(/[أإآ]/g, 'ا').replace(/[ـ\u064b-\u065f]/g, '');
-    // Count "فاست نظافة بنات" only under cleaning.
-    const category = /نظاف[ةه]/.test(name) ? 'نظافة'
-      : name.includes('العاب') ? 'ألعاب'
-      : name.includes('بنات') ? 'بنات'
-      : name.includes('سوداني') ? 'سودانيين' : 'أخرى';
+    const category = tolanCategory(row);
     counts.set(category, (counts.get(category) ?? 0) + row.count);
   }
   return Array.from(counts, ([name, count]) => ({ name, count }));
@@ -117,8 +131,10 @@ export function GroupCallSummary({ workDate, costCenterId, brand }: {
   const { t } = useLanguage();
   const copy = t.groupCallTimesPage;
   const query = trpc.restaurants.groupCallSummary.useQuery({ workDate, costCenterId },
-    { retry: false, refetchOnMount: 'always', refetchInterval: 30000 });
-  const rows = query.data;
+    { retry: false, refetchOnMount: 'always', refetchInterval: 30000, gcTime: 0,
+      select: brand === 'tolan' ? orderTolanRows : presentRows });
+  // A different supervisor may have viewed this center and date on the same device.
+  const rows = query.isFetchedAfterMount ? query.data : undefined;
   const [preview, setPreview] = useState<{ rows: Row[]; url: string }>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -141,7 +157,7 @@ export function GroupCallSummary({ workDate, costCenterId, brand }: {
     <p role="alert">{copy.summaryError}</p>
     <Button variant="outline" onClick={() => query.isError ? void query.refetch() : setAttempt(n => n + 1)}>{copy.retry}</Button>
   </div>;
-  if (rows && !rows.length) return <p className="text-center">{copy.noGroups}</p>;
+  if (rows && !rows.length) return <p className="text-center">{copy.emptySummary}</p>;
   if (!preview || preview.rows !== rows) return <p role="status">{copy.loadingGroups}</p>;
   return <div className="space-y-3">
     <div className="flex justify-end">

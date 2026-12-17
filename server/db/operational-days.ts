@@ -854,7 +854,10 @@ export async function getGroupCallSummary(params: {
   for (const id of Array.from(byWorker.values())) {
     if (id != null) counts.set(id, (counts.get(id) ?? 0) + 1);
   }
-  return visible.map(group => ({ ...group, callTime: times.get(group.id) ?? null, count: counts.get(group.id) ?? 0 }));
+  return visible.flatMap(group => {
+    const count = counts.get(group.id);
+    return count ? [{ ...group, callTime: times.get(group.id) ?? null, count }] : [];
+  });
 }
 
 export async function getGroupCallTimeManagement(params: {
