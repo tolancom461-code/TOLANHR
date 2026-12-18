@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { scannerTimelines } from '../live-attendance/scanner-present';
+import { scannerTimelines, newestFirst } from '../live-attendance/scanner-present';
 import { liveMovementSql } from '../live-attendance/mysql-store';
 
 vi.mock('../db/connection', () => ({ getDb: vi.fn() }));
@@ -11,6 +11,13 @@ function punch(time: string, workerId = 187) {
 }
 
 describe('scanner display only', () => {
+  it('moves a worker to the top on checkout, ignoring hidden repeats by other workers', () => {
+    const timelines = scannerTimelines([
+      punch('10:00:00.000000', 2), punch('10:00:45.000000', 1),
+      { ...punch('10:01:00.000000', 2), type: 'check_out' }, punch('10:01:01.000000', 1),
+    ]);
+    expect(newestFirst([{ workerId: 1 }, { workerId: 2 }], timelines).map(w => w.workerId)).toEqual([2, 1]);
+  });
   it('keeps the first checkout and a rejected punch 166 seconds later under one worker', () => {
     const result = scannerTimelines([
       { ...punch('11:39:20.000000'), type: 'check_out' },

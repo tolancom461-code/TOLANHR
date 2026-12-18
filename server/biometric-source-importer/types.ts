@@ -19,7 +19,7 @@ export interface SourcePunchPage {
 }
 
 export interface SourcePunchApi {
-  fetchPage(input: { afterId: string; limit: number }): Promise<SourcePunchPage>;
+  fetchPage(input: { afterId: string; limit: number; wait?: AbortSignal }): Promise<SourcePunchPage>;
 }
 
 export interface ImportProgress {

@@ -24,6 +24,15 @@ export function scannerTimelines(rows: (Punch & { workerId: number })[]) {
   return timelines;
 }
 
+export function newestFirst<T extends { workerId: number }>(people: T[], timelines: Map<number, Punch[]>) {
+  return people.map(person => ({ ...person, movements: timelines.get(person.workerId)! }))
+    .sort((a, b) => {
+      const first = a.movements[a.movements.length - 1].time;
+      const second = b.movements[b.movements.length - 1].time;
+      return first === second ? 0 : first > second ? -1 : 1;
+    });
+}
+
 export async function scannerPresent() {
   const db = await getDb();
   if (!db) throw new Error('Database not available');
@@ -38,5 +47,5 @@ export async function scannerPresent() {
     workerId: workers.id, workerName: workers.fullName, workerCode: workers.code, groupId: workers.groupId,
   }).from(workers).where(and(eq(workers.status, 'active'), inArray(workers.id, Array.from(timelines.keys()))))
     .orderBy(workers.fullName, workers.id);
-  return people.map(person => ({ ...person, movements: timelines.get(person.workerId)! }));
+  return newestFirst(people, timelines);
 }

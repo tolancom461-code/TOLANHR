@@ -12,6 +12,7 @@ import { createBiometricDirectorySync } from '../biometric-directory/sync';
 import { createMysqlBiometricDirectoryStore } from '../biometric-directory/mysql-store';
 import { BiometricDirectoryError } from '../biometric-directory/types';
 import { getSourceAttendancePromotion } from '../attendance-source-promotion/application';
+import { scannerChanged, scannerOpen } from '../live-attendance/scanner-events';
 
 async function applicationPool(): Promise<Pool> {
   const { getDb } = await import('../db/connection');
@@ -38,6 +39,30 @@ export function startBiometricSourceImporter({ env = process.env, getPool = appl
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let importer: ReturnType<typeof createBiometricSourceImporter> | undefined;
+  const live = new AbortController();
+  let followTimer: ReturnType<typeof setTimeout> | undefined;
+  let following = false;
+  const follow = async (cursor: string) => {
+    if (stopped || !importer) return;
+    following = true;
+    const started = Date.now();
+    let delay = 0;
+    try {
+      const page = await importer.follow(cursor, live.signal);
+      // Another replica may have persisted this page first.
+      if (page.items.length && !stopped) scannerChanged();
+      cursor = page.nextCursor;
+      // Older services ignore Prefer. Avoid a tight loop during a rolling upgrade.
+      if (!page.items.length && Date.now() - started < 14000) delay = scannerOpen() ? 1000 : 5000;
+    } catch {
+      if (!stopped) report('BIOMETRIC_SOURCE_FOLLOW_RETRY');
+      delay = 5000;
+    }
+    if (!stopped) {
+      followTimer = setTimeout(() => void follow(cursor), delay);
+      followTimer.unref?.();
+    }
+  };
   let directoryTimer: ReturnType<typeof setTimeout> | undefined;
   let directorySync: ReturnType<typeof createBiometricDirectorySync> | undefined;
   let promotion: ReturnType<typeof getSourceAttendancePromotion>;
@@ -58,11 +83,16 @@ export function startBiometricSourceImporter({ env = process.env, getPool = appl
         promotion = getSourceAttendancePromotion(pool,env);
         const archive = createAttendanceSourceInbox(createMysqlAttendanceSourceInboxStore(pool, settings.expectedDatabase));
         importer = createBiometricSourceImporter({ source: createSourcePunchHttpClient(settings),
-          inbox: promotion ? { assertReady: archive.assertReady, capture: event => promotion!.captureBiometric(event) } : archive,
+          inbox: { ...(promotion ? { assertReady: archive.assertReady } : archive), async capture(event) {
+            const receipt = await (promotion ? promotion.captureBiometric(event) : archive.capture(event));
+            if (!receipt.replayed) scannerChanged();
+            return receipt;
+          } },
           progress: createMysqlSourceImportProgressStore(pool, settings.expectedDatabase, settings.streamId),
           streamId: settings.streamId, pageSize: settings.pageSize, maxPages: settings.maxPages });
       }
       const result = await importer.runOnce();
+      if (!following && result.tailCursor != null) void follow(result.tailCursor);
       report(`completed pages=${result.pages} inserted=${result.inserted} replayed=${result.replayed} sweepCompleted=${result.sweepCompleted}`);
     } catch (error) {
       const code = error instanceof BiometricSourceImportError && /^BIOMETRIC_SOURCE_[A-Z_]+$/.test(error.code)
@@ -99,7 +129,10 @@ export function startBiometricSourceImporter({ env = process.env, getPool = appl
       promotion ??= getSourceAttendancePromotion(pool,env);
       if (promotion) {
         const result = await promotion.runOnce();
-        if (result.processed) report(`promotion completed processed=${result.processed}`);
+        if (result.processed) {
+          scannerChanged();
+          report(`promotion completed processed=${result.processed}`);
+        }
       }
     } catch { report('SOURCE_PROMOTION_RETRY_PENDING'); }
     finally { if (!stopped) { promotionTimer = setTimeout(() => { void runPromotion(); },2000); promotionTimer.unref?.(); } }
@@ -112,6 +145,8 @@ export function startBiometricSourceImporter({ env = process.env, getPool = appl
   if (env.BIOMETRIC_SOURCE_PROMOTION_ENABLED === 'true') void runPromotion();
   return () => {
     stopped = true;
+    live.abort();
+    if (followTimer) clearTimeout(followTimer);
     if (timer) clearTimeout(timer);
     if (directoryTimer) clearTimeout(directoryTimer);
     if (promotionTimer) clearTimeout(promotionTimer);

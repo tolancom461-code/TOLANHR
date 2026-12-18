@@ -65,15 +65,15 @@ export function createSourcePunchHttpClient(config: { apiUrl: string; token: str
   }
   const token = config.token;
   return {
-    async fetchPage({ afterId, limit }) {
+    async fetchPage({ afterId, limit, wait }) {
       validateCursor(afterId);
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw invalid();
       const url = new URL('/api/v1/source-punches', origin);
       url.searchParams.set('after_id', afterId);
       url.searchParams.set('limit', String(limit));
       try {
-        const response = await fetchFn(url, { method: 'GET', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-          redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) });
+        const response = await fetchFn(url, { method: 'GET', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', ...(wait ? { Prefer: 'wait=15' } : {}) },
+          redirect: 'error', cache: 'no-store', signal: wait ? AbortSignal.any([wait, AbortSignal.timeout(timeoutMs + 15000)]) : AbortSignal.timeout(timeoutMs) });
         if (response.status === 401 || response.status === 403) {
           await response.body?.cancel();
           throw new BiometricSourceImportError('BIOMETRIC_SOURCE_AUTH_FAILED');

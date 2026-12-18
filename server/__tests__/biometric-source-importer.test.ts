@@ -37,6 +37,21 @@ function runnerFixture() {
     create: (maxPages = 5, pageSize = 100) => createBiometricSourceImporter({ progress, inbox, source, streamId, maxPages, pageSize }) };
 }
 
+it('follows live punches without advancing the durable sweep or duplicating the receipt after reconnect', async () => {
+  const f = runnerFixture();
+  const importer = f.create();
+  const signal = new AbortController().signal;
+  f.source.fetchPage.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(page([event('6')], '6'));
+  await expect(importer.follow('5', signal)).rejects.toThrow('offline');
+  expect(f.inbox.capture).not.toHaveBeenCalled();
+  expect((await importer.follow('5', signal)).nextCursor).toBe('6');
+  await importer.follow('5', signal);
+  expect(f.progress.save).not.toHaveBeenCalled();
+  expect(f.inbox.capture).toHaveBeenCalledTimes(2);
+  expect((await f.inbox.capture.mock.results[1].value).replayed).toBe(true);
+  expect(f.source.fetchPage).toHaveBeenCalledWith({ afterId: '5', limit: 100, wait: signal });
+});
+
 describe('archive-only biometric source import configuration and HTTP boundary', () => {
   it('defaults to disabled and requires separate, complete opt-in configuration', () => {
     expect(readBiometricSourceImportConfig({})).toBeNull();

@@ -3,7 +3,7 @@ import { SourceInboxError } from '../attendance-source-inbox/types';
 import { validateCursor, validateStreamId } from './config';
 import { validateSourcePunchPage } from './http-source';
 import { BiometricSourceImportError, type ImportProgress, type SourceImportInbox,
-  type SourceImportProgressStore, type SourceImportRunResult, type SourcePunchApi } from './types';
+  type SourceImportProgressStore, type SourceImportRunResult, type SourcePunch, type SourcePunchApi } from './types';
 
 export function sourcePunchInboxKey(streamId: string, sourceEventId: string): string {
   return `bio:${createHash('sha256').update(JSON.stringify([validateStreamId(streamId), sourceEventId])).digest('hex')}`;
@@ -29,8 +29,21 @@ export function createBiometricSourceImporter({ source, inbox, progress, streamI
   if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100 || !Number.isInteger(maxPages) || maxPages < 2 || maxPages > 20) {
     throw new BiometricSourceImportError('BIOMETRIC_SOURCE_CONFIG_INVALID');
   }
+  const capture = (event: SourcePunch) => inbox.capture({ source: 'biometric', sourceEventId: sourcePunchInboxKey(streamId, event.sourceEventId),
+    sourceDeviceId: event.sourceDeviceId, sourceDeviceUserId: event.sourceDeviceUserId,
+    sourceIdentityId: event.sourceIdentityId, workerId: null, sourcePersonCode: null, sourceUserName: null,
+    eventType: event.eventType, rawState: event.rawState, eventTimeUtc: event.eventTimeUtc });
   let running = false;
   return {
+    // This reader never advances persistent cursors. The regular sweep still repairs missed deliveries.
+    async follow(afterId: string, wait: AbortSignal) {
+      const page = validateSourcePunchPage(await source.fetchPage({ afterId, limit: pageSize, wait }), streamId, afterId, pageSize);
+      for (const event of page.items) {
+        if (wait.aborted) break;
+        await capture(event);
+      }
+      return page;
+    },
     async runOnce(): Promise<SourceImportRunResult> {
       if (running) return { state: 'busy', pages: 0, received: 0, inserted: 0, replayed: 0,
         nextCursor: null, tailCursor: null, reconcileCursor: null, sweepCompleted: false };
@@ -47,10 +60,7 @@ export function createBiometricSourceImporter({ source, inbox, progress, streamI
         const capturePage = async (cursor: string) => {
           const page = validateSourcePunchPage(await source.fetchPage({ afterId: cursor, limit: pageSize }), streamId, cursor, pageSize);
           for (const event of page.items) {
-            const captured = await inbox.capture({ source: 'biometric', sourceEventId: sourcePunchInboxKey(streamId, event.sourceEventId),
-              sourceDeviceId: event.sourceDeviceId, sourceDeviceUserId: event.sourceDeviceUserId,
-              sourceIdentityId: event.sourceIdentityId, workerId: null, sourcePersonCode: null, sourceUserName: null,
-              eventType: event.eventType, rawState: event.rawState, eventTimeUtc: event.eventTimeUtc });
+            const captured = await capture(event);
             result.received++;
             if (captured.replayed) result.replayed++;
             else result.inserted++;

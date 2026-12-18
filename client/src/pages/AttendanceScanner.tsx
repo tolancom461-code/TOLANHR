@@ -96,6 +96,22 @@ export default function AttendanceScanner() {
   });
   const presentWorkers = present.data?.filter(worker => !cardFilterGroupId || worker.groupId === cardFilterGroupId);
   useEffect(() => {
+    if (!user || typeof EventSource === 'undefined') return;
+    const events = new EventSource('/api/attendance/scanner-events');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    events.onmessage = () => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void present.refetch();
+      }, 150);
+    };
+    return () => {
+      clearTimeout(timer);
+      events.close();
+    };
+  }, [user?.id, present.refetch]);
+  useEffect(() => {
     if (cardDialog === 'present') void present.refetch();
   }, [cardDialog, present.refetch]);
   const { data: absentWorkers } = trpc.operationalDashboard.getAbsentWorkers.useQuery(

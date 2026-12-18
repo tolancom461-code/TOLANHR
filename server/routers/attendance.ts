@@ -1,3 +1,4 @@
+import { scannerChanged } from '../live-attendance/scanner-events';
 import { COOKIE_NAME } from "@shared/const";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
@@ -584,6 +585,7 @@ addFullSession: protectedProcedure
           ),
         });
         
+        scannerChanged();
         return result;
       }),
     

@@ -14,6 +14,7 @@ import { serveStatic, setupVite } from "./vite";
 import { getSecurityHeaders, apiRateLimiter, loginRateLimiter, csrfManager } from "./security";
 import { parse as parseCookieHeader } from "cookie";
 import { registerBiometricWebBridgeRoutes } from "../biometric-web-bridge";
+import { scannerEvents } from '../live-attendance/scanner-events';
 import { sdk } from './sdk';
 import { createLiveAttendanceViewerHttpGuard } from './live-attendance-viewer-access';
 import { createGuardHttpGuard } from './guard-access';
@@ -99,6 +100,13 @@ async function startServer() {
 
   // This account may use only its report API and the session's CSRF endpoint.
   app.use('/api', createLiveAttendanceViewerHttpGuard(req => sdk.authenticateRequest(req)));
+  app.get('/api/attendance/scanner-events', async (req, res, next) => {
+    try {
+      const user = await sdk.authenticateRequest(req);
+      if (!user || user.role === 'live_attendance_viewer') { res.sendStatus(403); return; }
+    } catch { res.sendStatus(401); return; }
+    if (!res.destroyed) scannerEvents(req, res, next);
+  });
   app.use('/api', createGuardHttpGuard(req => sdk.authenticateRequest(req)));
 
   // ==========================================
