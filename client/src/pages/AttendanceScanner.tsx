@@ -30,6 +30,11 @@ import { createQrAttemptId } from '@/lib/qr-attempt-id';
 import { getDeviceInfo } from '@/lib/deviceInfo';
 import { formatRiyadhAttendanceTime } from '@shared/attendance-time';
 
+const movementLabels = {
+  check_in: 'حضور', check_out: 'انصراف', break_out: 'خروج للاستراحة',
+  break_in: 'عودة من الاستراحة', overtime_in: 'دخول إضافي', overtime_out: 'خروج إضافي',
+};
+
 export default function AttendanceScanner() {
   const { user } = useAuth();
   const utils = trpc.useUtils();
@@ -86,10 +91,13 @@ export default function AttendanceScanner() {
   const _adminDate = new Date(_now);
   if (_riyadhHour < 5) _adminDate.setDate(_adminDate.getDate() - 1);
   const todayStr = _adminDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Riyadh' });
-  const { data: presentWorkers } = trpc.operationalDashboard.getPresentWorkers.useQuery(
-    { workDateStr: todayStr, groupId: cardFilterGroupId },
-    { enabled: cardDialog === 'present' }
-  );
+  const present = trpc.attendance.scannerPresent.useQuery(undefined, {
+    refetchInterval: 30_000, refetchOnMount: 'always', retry: false,
+  });
+  const presentWorkers = present.data?.filter(worker => !cardFilterGroupId || worker.groupId === cardFilterGroupId);
+  useEffect(() => {
+    if (cardDialog === 'present') void present.refetch();
+  }, [cardDialog, present.refetch]);
   const { data: absentWorkers } = trpc.operationalDashboard.getAbsentWorkers.useQuery(
     { workDateStr: todayStr, groupId: cardFilterGroupId },
     { enabled: cardDialog === 'absent' }
@@ -172,6 +180,7 @@ export default function AttendanceScanner() {
       setShowConfirmDialog(false);
       setShowSuccessDialog(true);
       refetchStats();
+      void present.refetch();
       
       const eventText = result.alreadyRecorded
         ? result.eventType === 'check_in' ? 'تم تأكيد الحضور بنجاح' : 'تم تأكيد الانصراف بنجاح'
@@ -253,7 +262,7 @@ export default function AttendanceScanner() {
           </Card>
           <Card className="bg-white/80 dark:bg-gray-800/80 backdrop-blur cursor-pointer hover:shadow-lg transition-shadow" onClick={() => { setCardDialog('present'); setCardFilterGroupId(undefined); }}>
             <CardContent className="p-4 text-center">
-              <div className="text-2xl font-bold text-green-600">{stats?.presentToday || 0}</div>
+              <div className="text-2xl font-bold text-green-600">{present.data?.length ?? stats?.presentToday ?? 0}</div>
               <div className="text-sm text-gray-500">حاضرون اليوم</div>
             </CardContent>
           </Card>
@@ -543,78 +552,60 @@ export default function AttendanceScanner() {
               </SelectContent>
             </Select>
             <ScrollArea className="h-[350px] rounded-md border p-3">
-              {(cardWorkers || []).length === 0 ? (
+              {cardDialog === 'present' && present.isError ? (
+                <div className="py-8 text-center" role="alert">
+                  <p>تعذر تحميل حركات اليوم</p>
+                  <Button variant="outline" onClick={() => void present.refetch()}>إعادة المحاولة</Button>
+                </div>
+              ) : cardDialog === 'present' && present.isLoading ? (
+                <p className="py-8 text-center">جارٍ تحميل الحركات…</p>
+              ) : (cardWorkers || []).length === 0 ? (
                 <div className="text-center py-8 text-muted-foreground">
                   <Users className="h-10 w-10 mx-auto mb-2 opacity-30" />
                   <p>لا يوجد عمال</p>
                 </div>
+              ) : cardDialog === 'present' ? (
+                <div className="space-y-2">
+                  {presentWorkers?.map(worker => (
+                    <div key={worker.workerId} className="rounded-lg bg-muted/40 px-3 py-2">
+                      <div className="flex items-center gap-2">
+                        <User className="size-4 text-primary" />
+                        <span className="font-medium">{worker.workerName}</span>
+                        <span className="font-mono text-xs text-muted-foreground">{worker.workerCode}</span>
+                      </div>
+                      <ul className="mt-2 divide-y">
+                        {worker.movements.map(movement => (
+                          <li key={movement.time} className="flex flex-wrap items-center gap-2 py-1.5 text-sm">
+                            <span className={movement.type === 'check_in' ? 'text-green-600' : 'text-blue-600'}>
+                              {movementLabels[movement.type]}
+                            </span>
+                            <span className="text-xs text-muted-foreground">{movement.source === 'qr' ? 'QR' : 'بصمة'}</span>
+                            {!movement.approved && <span className="text-xs text-amber-700 dark:text-amber-400">غير معتمدة</span>}
+                            <time className="ms-auto font-mono tabular-nums" dir="ltr" dateTime={movement.time}>
+                              {formatRiyadhAttendanceTime(movement.time, { second: '2-digit', hourCycle: 'h23', numberingSystem: 'latn' })}
+                            </time>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
               ) : (
                 <div className="space-y-2">
-                  {(cardWorkers || []).map((w: any) => {
-                    // Sessions beyond the first are rendered as extra rows below the main row
-                    const extraSessions = cardDialog === 'present' && Array.isArray(w.sessions) ? w.sessions.slice(1) : [];
-                    return (
-                    <div key={w.workerId} className="space-y-1">
-                      <div className="flex items-center justify-between py-2 px-3 rounded-lg bg-muted/40 hover:bg-muted/70 transition-colors">
-                        <div className="flex items-center gap-3">
-                          <div className="h-8 w-8 rounded-full bg-primary/10 flex items-center justify-center">
-                            <User className="h-4 w-4 text-primary" />
-                          </div>
-                          <div className="flex flex-col">
-                            <span className="font-medium">{w.workerName}</span>
-                            <span className="font-mono text-xs text-muted-foreground">{w.workerCode}</span>
-                          </div>
+                  {(cardWorkers || []).map(w => (
+                    <div key={w.workerId} className="flex items-center justify-between py-2 px-3 rounded-lg bg-muted/40 hover:bg-muted/70 transition-colors">
+                      <div className="flex items-center gap-3">
+                        <div className="h-8 w-8 rounded-full bg-primary/10 flex items-center justify-center">
+                          <User className="h-4 w-4 text-primary" />
                         </div>
-                        {cardDialog === 'present' && (
-                          <div className="flex items-center gap-3 text-xs">
-                            <div className="flex flex-col items-center">
-                              <span className="text-muted-foreground">حضور</span>
-                              <span className="font-mono font-medium text-green-600">
-                                {w.checkInTime
-                                  ? formatRiyadhAttendanceTime(w.checkInTime)
-                                  : '—'}
-                              </span>
-                            </div>
-                            <div className="flex flex-col items-center">
-                              <span className="text-muted-foreground">انصراف</span>
-                              <span className={`font-mono font-medium ${w.checkOutTime ? 'text-blue-600' : 'text-orange-500'}`}>
-                                {w.checkOutTime
-                                  ? formatRiyadhAttendanceTime(w.checkOutTime)
-                                  : 'لم ينصرف بعد'}
-                              </span>
-                            </div>
-                          </div>
-                        )}
-                        {cardDialog !== 'present' && (
-                          <span className="font-mono text-sm text-muted-foreground">{w.workerCode}</span>
-                        )}
+                        <div className="flex flex-col">
+                          <span className="font-medium">{w.workerName}</span>
+                          <span className="font-mono text-xs text-muted-foreground">{w.workerCode}</span>
+                        </div>
                       </div>
-                      {extraSessions.map((s: any, idx: number) => (
-                        <div key={idx} className="flex items-center justify-between py-1.5 pr-3 pl-10 rounded-lg bg-muted/20">
-                          <span className="text-[11px] text-muted-foreground">الجلسة {idx + 2}</span>
-                          <div className="flex items-center gap-3 text-xs">
-                            <div className="flex flex-col items-center">
-                              <span className="text-muted-foreground">حضور</span>
-                              <span className="font-mono font-medium text-green-600">
-                                {s.checkInTime
-                                  ? formatRiyadhAttendanceTime(s.checkInTime)
-                                  : '—'}
-                              </span>
-                            </div>
-                            <div className="flex flex-col items-center">
-                              <span className="text-muted-foreground">انصراف</span>
-                              <span className={`font-mono font-medium ${s.checkOutTime ? 'text-blue-600' : 'text-orange-500'}`}>
-                                {s.checkOutTime
-                                  ? formatRiyadhAttendanceTime(s.checkOutTime)
-                                  : 'لم ينصرف بعد'}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      ))}
+                      <span className="font-mono text-sm text-muted-foreground">{w.workerCode}</span>
                     </div>
-                    );
-                  })}
+                  ))}
                 </div>
               )}
             </ScrollArea>

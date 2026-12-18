@@ -4,6 +4,7 @@ const GUARD_PROCEDURES = new Set([
   'auth.me', 'auth.logout',
   'profile.update', 'profile.changePassword',
   'attendance.getWorkerFromQR', 'attendance.confirmAttendance', 'attendance.stats',
+  'attendance.scannerPresent',
   'groups.list',
   'operationalDashboard.getPresentWorkers',
   'operationalDashboard.getAbsentWorkers',

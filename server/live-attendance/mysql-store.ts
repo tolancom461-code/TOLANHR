@@ -19,7 +19,7 @@ function shiftRate(row: RowDataPacket, historyAvailable: boolean): ShiftDailyRat
 }
 
 /** Resolve enrollment identities, never names or a reused PIN. Outcomes do not filter presence. */
-export function liveMovementSql(directoryAvailable: boolean) {
+export function liveMovementSql(directoryAvailable: boolean, scanner = false) {
   const journal = (key: string) => `JSON_UNQUOTE(JSON_EXTRACT(s.journal,'$.${key}'))`;
   const asciiJournal = (key: string) => `CAST(LOWER(${journal(key)}) AS CHAR CHARACTER SET ascii) COLLATE ascii_bin`;
   const frozen = "JSON_CONTAINS_PATH(s.journal,'one','$.w','$.l')";
@@ -41,9 +41,11 @@ export function liveMovementSql(directoryAvailable: boolean) {
     : "CASE WHEN s.source='qr' THEN s.worker_id ELSE NULL END";
   return `WITH ctx AS (SELECT CAST(? AS CHAR CHARACTER SET ascii) COLLATE ascii_bin AS stream_id),
     receipts AS (SELECT id,source,worker_id,source_identity_id,source_device_id,source_device_user_id,event_type,event_time_utc,
+      ${scanner ? 'status,' : ''}
       CASE WHEN JSON_VALID(decision_note) THEN decision_note ELSE '{}' END AS journal
       FROM attendance_source_events WHERE event_time_utc>=? AND event_time_utc<?)
     SELECT s.id,s.source,s.event_type,${worker} AS resolved_worker_id,
+      ${scanner ? "s.status='accepted' AS approved," : ''}
       DATE_FORMAT(s.event_time_utc,'%Y-%m-%dT%H:%i:%s.%fZ') AS event_iso
     FROM receipts s CROSS JOIN ctx ${joins}
     ORDER BY s.event_time_utc,s.id LIMIT ${MAX_MOVEMENTS + 1}`;
@@ -51,6 +53,11 @@ export function liveMovementSql(directoryAvailable: boolean) {
 
 // The call summary only needs identities. Do not load wages or worker profiles.
 export async function readPresentWorkerIds(pool: Pool, date: string) {
+  const rows = await readMovementRows(pool, date);
+  return Array.from(new Set(rows.map(row => Number(row.resolved_worker_id)).filter(id => id > 0)));
+}
+
+export async function readMovementRows(pool: Pool, date: string, scanner = false) {
   const database = process.env.ATTENDANCE_SOURCE_DB_CONFIRMED_NAME;
   if (!database || !/^[A-Za-z0-9_]+$/.test(database)) throw new LiveAttendanceError('LIVE_ATTENDANCE_SCHEMA_NOT_READY');
   await createMysqlAttendanceSourceInboxStore(pool, database).assertReady();
@@ -63,10 +70,10 @@ export async function readPresentWorkerIds(pool: Pool, date: string) {
     await connection.query("SET SESSION time_zone = '+00:00'");
     const stream = process.env.BIOMETRIC_SOURCE_STREAM_ID;
     const bounds = getAdministrativeDayRange(date);
-    const [rows] = await connection.execute<RowDataPacket[]>(liveMovementSql(Boolean(Number(info.directory))),
+    const [rows] = await connection.execute<RowDataPacket[]>(liveMovementSql(Boolean(Number(info.directory)), scanner),
       [stream == null ? null : reviewId(stream), sqlUtc(bounds.start), sqlUtc(bounds.endExclusive)]);
     if (rows.length > MAX_MOVEMENTS) throw new LiveAttendanceError('LIVE_ATTENDANCE_LIMIT_EXCEEDED');
-    return Array.from(new Set(rows.map(row => Number(row.resolved_worker_id)).filter(id => id > 0)));
+    return rows;
   } finally {
     connection.release();
   }

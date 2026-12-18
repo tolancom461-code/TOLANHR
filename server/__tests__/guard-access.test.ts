@@ -75,6 +75,7 @@ describe('guard procedure policy', () => {
   it.each([
     'auth.me', 'auth.logout', 'profile.update', 'profile.changePassword',
     'attendance.getWorkerFromQR', 'attendance.confirmAttendance', 'attendance.stats',
+    'attendance.scannerPresent',
     'groups.list', 'operationalDashboard.getPresentWorkers', 'operationalDashboard.getAbsentWorkers',
     'operationalDashboard.getLateWorkers', 'workers.guardLookup', 'workers.sourceBiometricMode',
     'workers.sourceBiometricUsers', 'workers.sourceBiometricWorkerLinks', 'workers.setSourceBiometricLink',

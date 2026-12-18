@@ -24,6 +24,11 @@ import { projectGuardAttendanceEvent, projectGuardAttendanceWorker } from '../gu
 
   // Attendance System (Phase 4)
 export const attendanceRouter = router({
+    scannerPresent: protectedProcedure.query(async () => {
+      const { scannerPresent } = await import('../live-attendance/scanner-present');
+      return scannerPresent();
+    }),
+
     // Record check-in or check-out
     record: protectedProcedure
       .input(z.object({
